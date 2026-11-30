@@ -19,7 +19,6 @@ jobs:
       statuses: write
     secrets:
       anthropic_api_key: ${{ secrets.ANTHROPIC_CI_API_KEY }}
-      codex_access_token: ${{ secrets.CODEX_CI_ACCESS_TOKEN }}
   # Moves a PR back to draft after three failing AI review rounds in a row.
   # GitHub converts a PR to draft only for a token with contents: write, so
   # only this job gets one; it never checks out the PR. See
