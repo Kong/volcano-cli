@@ -117,6 +117,15 @@ func (r *gitRunner) ran() []string {
 
 func executeGitCommand(t *testing.T, server *httptest.Server, runner *gitRunner, stdin string, args ...string) (string, error) {
 	t.Helper()
+	return executeGitCommandWith(t, server, runner, nil, stdin, args...)
+}
+
+// executeGitCommandWith is executeGitCommand with deps adjusted by change,
+// such as a timer that fires at once.
+func executeGitCommandWith(
+	t *testing.T, server *httptest.Server, runner *gitRunner, change func(*cliruntime.Deps), stdin string, args ...string,
+) (string, error) {
+	t.Helper()
 	deps := cliruntime.Deps{
 		HTTPClient: server.Client(),
 		APIBaseURL: server.URL,
@@ -124,6 +133,9 @@ func executeGitCommand(t *testing.T, server *httptest.Server, runner *gitRunner,
 	}
 	if runner != nil {
 		deps.GitCommandRunner = runner
+	}
+	if change != nil {
+		change(&deps)
 	}
 
 	cmd := New(deps)
@@ -245,8 +257,10 @@ type gitAPI struct {
 	// runSteps are the run as successive reads report it, the last repeated;
 	// the start answers the first. Empty means a run that stays pending.
 	runSteps []map[string]any
-	// runReadStatus fails every run read after the start.
-	runReadStatus int
+	// runReadStatus fails every run read after the start; runReadFailures
+	// limits that to the first reads, zero meaning all of them.
+	runReadStatus   int
+	runReadFailures int
 
 	mu          sync.Mutex
 	connectBody map[string]any
@@ -731,8 +745,13 @@ func (a *gitAPI) serveStartRun(w http.ResponseWriter, r *http.Request) {
 		}
 		writeGitJSON(a.t, w, a.runStatus, payload)
 		return
+	case a.projectMissing:
+		writeGitJSON(a.t, w, http.StatusNotFound, map[string]any{"error": "project not found"})
+		return
 	case a.connected == "":
-		writeGitJSON(a.t, w, http.StatusNotFound, map[string]any{"error": "project has no repository connected"})
+		writeGitJSON(a.t, w, http.StatusNotFound, map[string]any{
+			"error": "This project has no repository connected.", "code": "git_connection_not_found",
+		})
 		return
 	}
 	writeGitJSON(a.t, w, http.StatusAccepted, a.runAt(0))
@@ -742,7 +761,7 @@ func (a *gitAPI) serveRun(w http.ResponseWriter) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.runReads++
-	if a.runReadStatus != 0 {
+	if a.runReadStatus != 0 && (a.runReadFailures == 0 || a.runReads <= a.runReadFailures) {
 		writeGitJSON(a.t, w, a.runReadStatus, map[string]any{"error": "run read failed"})
 		return
 	}
@@ -899,3 +918,14 @@ func (tickNow) C() <-chan time.Time {
 func (tickNow) Reset(time.Duration) {}
 
 func (tickNow) Stop() {}
+
+// firedTimer is a timer that has already fired.
+type firedTimer struct{}
+
+func (firedTimer) C() <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- time.Now()
+	return ch
+}
+
+func (firedTimer) Stop() {}

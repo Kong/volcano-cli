@@ -7462,9 +7462,9 @@ type CreateFunctionSchedulerRequest struct {
 	Schedule ScheduleRequest `json:"schedule"`
 }
 
-// CreateGitDeploymentRunRequest How to deploy the production branch head.
+// CreateGitDeploymentRunRequest defines model for CreateGitDeploymentRunRequest.
 type CreateGitDeploymentRunRequest struct {
-	// Force Deploy every configured function and frontend, even those whose content is unchanged. Defaults to false.
+	// Force Deploy every configured function and frontend, even one the project's `skip_unchanged` setting would leave on its current deployment. Applies to this run only.
 	Force *bool `json:"force,omitempty"`
 }
 
@@ -10100,7 +10100,7 @@ type GitDeploymentMigrationRun struct {
 	Id       openapi_types.UUID `json:"id"`
 }
 
-// GitDeploymentRun One push's deployment through Git auto deploy.
+// GitDeploymentRun One commit's deployment through Git auto deploy, from a push to the production branch or a `POST /projects/{id}/git-deployment-runs`.
 type GitDeploymentRun struct {
 	// ApplyMigrations Whether the run applies the commit's migrations: the project's `apply_migrations` Git deploy setting when the push arrived.
 	ApplyMigrations bool `json:"apply_migrations"`
@@ -10124,7 +10124,7 @@ type GitDeploymentRun struct {
 	// MigrationRuns The migration runs the run started, one per database, ordered by database name. Empty when it started none.
 	MigrationRuns []GitDeploymentMigrationRun `json:"migration_runs"`
 
-	// SkipUnchanged Whether the push asked to leave unchanged functions and frontends on their current deployments: the project's `skip_unchanged` Git deploy setting when the push arrived. It took effect only where the `git_deploy.skip_unchanged` capability was available when the run deployed; otherwise the run deployed every function and frontend. False for runs recorded before the setting existed.
+	// SkipUnchanged Whether the push asked to leave unchanged functions and frontends on their current deployments: the project's `skip_unchanged` Git deploy setting when the push arrived, and false for a run requested with `force: true`. It took effect only where the `git_deploy.skip_unchanged` capability was available when the run deployed; otherwise the run deployed every function and frontend. False for runs recorded before the setting existed.
 	SkipUnchanged bool `json:"skip_unchanged"`
 
 	// StartedAt When a worker first picked the run up.
@@ -59457,7 +59457,7 @@ type CreateGitDeploymentRunClientResponse struct {
 	JSON404      *Error
 	JSON409      *Error
 	JSON422      *Error
-	JSON500      *Error
+	JSON429      *Error
 }
 
 // Status returns HTTPResponse.Status
@@ -81429,12 +81429,12 @@ func ParseCreateGitDeploymentRunClientResponse(rsp *http.Response) (*CreateGitDe
 		}
 		response.JSON422 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
-		response.JSON500 = &dest
+		response.JSON429 = &dest
 
 	}
 

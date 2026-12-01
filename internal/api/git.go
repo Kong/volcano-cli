@@ -162,7 +162,7 @@ func (c *Client) CreateGitDeploymentRun(ctx context.Context, projectID uuid.UUID
 		return nil, err
 	}
 	return apiResult(resp.StatusCode(), resp.Body, resp.JSON202,
-		resp.JSON400, resp.JSON401, resp.JSON403, resp.JSON404, resp.JSON409, resp.JSON422, resp.JSON500)
+		resp.JSON400, resp.JSON401, resp.JSON403, resp.JSON404, resp.JSON409, resp.JSON422, resp.JSON429)
 }
 
 // GetGitDeploymentRun returns one Git deployment run of a project.

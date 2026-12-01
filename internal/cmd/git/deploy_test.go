@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Kong/volcano-cli/internal/api"
 	cliconfig "github.com/Kong/volcano-cli/internal/config"
+	cliruntime "github.com/Kong/volcano-cli/internal/runtime"
 )
 
 // A plain deploy asks for no force, and follows the run until it ends.
@@ -31,7 +33,7 @@ func TestDeployWaitsForTheRunToSucceed(t *testing.T) {
 	assert.Equal(t, 1, starts)
 	assert.NotContains(t, body, "force", "force is only sent when asked for")
 	assert.Equal(t, 2, reads)
-	assert.Contains(t, out, "Started deployment run "+gitRunID+" of main at 6f2b1c9")
+	assert.Contains(t, out, "Deploying main at 6f2b1c9: run "+gitRunID)
 	assert.Contains(t, out, "have not changed stay on their current deployment. Pass --force to deploy them all.")
 	assert.Contains(t, out, "  running\n")
 	assert.Contains(t, out, "Deployment run "+gitRunID+" succeeded")
@@ -76,8 +78,70 @@ func TestDeployNoWaitReturnsOnceRecorded(t *testing.T) {
 	_, starts, reads := gitAPI.sentRunBody()
 	assert.Equal(t, 1, starts)
 	assert.Zero(t, reads, "the run is not followed")
-	assert.Contains(t, out, "Started deployment run "+gitRunID)
+	assert.Contains(t, out, "Deploying main at 6f2b1c9: run "+gitRunID)
 	assert.Contains(t, out, "See what it deploys with: volcano deployments list")
+}
+
+// The start can return a run that already ended, such as an earlier run of
+// the same commit. --no-wait does not hide how it ended.
+func TestDeployNoWaitReportsARunThatAlreadyEnded(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runSteps = []map[string]any{
+		{"status": "skipped", "error": map[string]any{"code": "nothing_to_deploy", "message": "nothing deployed"}},
+	}
+
+	out, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy", "--no-wait", "--json")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "deployed nothing (nothing_to_deploy)")
+	_, _, reads := gitAPI.sentRunBody()
+	assert.Zero(t, reads)
+
+	var run map[string]any
+	require.NoError(t, json.NewDecoder(strings.NewReader(out)).Decode(&run), out)
+	assert.Equal(t, "skipped", run["status"])
+}
+
+// A read the server fails is tried again, a few times.
+func TestDeployRetriesTransientRunReads(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runReadStatus, gitAPI.runReadFailures = http.StatusServiceUnavailable, 2
+	gitAPI.runSteps = []map[string]any{{"status": "pending"}, {"status": "succeeded"}}
+
+	_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+	require.NoError(t, err)
+	_, _, reads := gitAPI.sentRunBody()
+	assert.Equal(t, 3, reads)
+}
+
+func TestDeployStopsAfterRepeatedTransientFailures(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runReadStatus = http.StatusServiceUnavailable
+
+	_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stopped waiting for deployment run "+gitRunID+", which carries on")
+	_, _, reads := gitAPI.sentRunBody()
+	assert.Equal(t, 5, reads)
+}
+
+func TestDeployStopsWaitingAtTheTimeout(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+
+	_, err := executeGitCommandWith(t, gitAPI.serve(), nil, func(deps *cliruntime.Deps) {
+		deps.NewTicker = func(time.Duration) cliruntime.Ticker { return neverTicker{} }
+		deps.NewTimer = func(time.Duration) cliruntime.Timer { return firedTimer{} }
+	}, "", "deploy")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stopped waiting for deployment run "+gitRunID+", which carries on")
+	assert.Contains(t, err.Error(), "the deployment run had not ended after 30m0s")
 }
 
 // --json prints only the run as it ended, so a script can parse stdout.
@@ -122,8 +186,8 @@ func TestDeployFailsWhenTheRunDeploysNothing(t *testing.T) {
 		code string
 		hint string
 	}{
-		{"auto_deploy_disabled", "Turn it on with 'volcano git auto-deploy on'"},
 		{"nothing_to_deploy", "See what a push deploys with 'volcano git status'"},
+		{"disconnected", ""},
 	} {
 		setGitCommandTestHome(t)
 		gitAPI := newGitAPI(t)
@@ -137,6 +201,7 @@ func TestDeployFailsWhenTheRunDeploysNothing(t *testing.T) {
 		require.Error(t, err, tc.code)
 		assert.Contains(t, err.Error(), "deployed nothing ("+tc.code+"): nothing deployed", tc.code)
 		assert.Contains(t, err.Error(), tc.hint, tc.code)
+		assert.NotContains(t, err.Error(), "auto-deploy", tc.code)
 	}
 }
 
@@ -186,6 +251,7 @@ func TestDeployOnAProjectWithNothingConnected(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, api.Status(err))
 }
 
+// Without a code, the route's 404 is the project itself.
 func TestDeployOnAProjectThatDoesNotExist(t *testing.T) {
 	setGitCommandTestHome(t)
 	gitAPI := newGitAPI(t)
@@ -193,37 +259,60 @@ func TestDeployOnAProjectThatDoesNotExist(t *testing.T) {
 
 	_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "the selected project does not exist")
+	assert.Contains(t, err.Error(), "the selected project does not exist: "+gitProjectID)
+	assert.Equal(t, http.StatusNotFound, api.Status(err))
 }
 
 func TestDeployExplainsTypedRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		status int
-		code   string
-		want   []string
+		status  int
+		code    string
+		message string
+		want    []string
 	}{
-		{http.StatusNotFound, "git_not_connected", []string{
-			"this project is not connected to a repository", "Connect one with volcano git connect",
+		{http.StatusBadRequest, "feature_unavailable", "This Volcano deployment does not deploy from Git.", []string{
+			"this Volcano API cannot start a Git deployment run: This Volcano deployment does not deploy from Git.",
+			"If this is local mode, that is expected",
 		}},
-		{http.StatusUnprocessableEntity, "production_branch_not_found", []string{
-			"the production branch or its head commit could not be found in the repository: branch main does not exist",
-			"set it with volcano git production-branch <branch>",
-		}},
-		{http.StatusConflict, "repository_access_lost", []string{
-			"the Volcano GitHub App can no longer read the connected repository: branch main does not exist",
+		{http.StatusForbidden, "git_repository_access_lost", "The repository is no longer reachable.", []string{
+			"the connected repository is no longer reachable through the project owner's GitHub connection: The repository is no longer reachable.",
 			"Give the Volcano GitHub App access to the repository on GitHub",
 		}},
+		{http.StatusConflict, "git_reconnect_required", "The owner must reconnect GitHub, then try again.", []string{
+			"the project owner's GitHub connection is missing or expired: The owner must reconnect GitHub",
+			"The project owner must reconnect GitHub to Volcano",
+		}},
+		{http.StatusConflict, "git_deployment_run_in_progress", "Try again once run " + gitRunID + " ends.", []string{
+			"a run of the same commit is already queued or running, so it cannot be forced: Try again once run " + gitRunID,
+			"Run volcano git deploy without --force to follow that run",
+		}},
+		{http.StatusConflict, "git_connection_changed", "Try again.", []string{
+			"the project's repository connection changed while the run was being queued",
+			"Nothing was queued. Run volcano git status",
+		}},
+		{http.StatusUnprocessableEntity, "git_branch_not_found", "The production branch was not found.", []string{
+			"the production branch has no commit to deploy: The production branch was not found.",
+			"change it with volcano git production-branch <branch>",
+		}},
+		{http.StatusTooManyRequests, "git_rate_limited", "Try again shortly.", []string{
+			"GitHub rate limited reading the production branch: Try again shortly.",
+			"Wait a minute, then run this command again",
+		}},
 		// A code this CLI does not know keeps the platform's own words.
-		{http.StatusConflict, "something_new", []string{
-			"failed to start a deployment run: HTTP 409: branch main does not exist",
+		{http.StatusConflict, "something_new", "Something new happened.", []string{
+			"failed to start a deployment run: HTTP 409: Something new happened.",
+		}},
+		// A read-only project access token is refused without a code.
+		{http.StatusForbidden, "", "This token is read-only.", []string{
+			"failed to start a deployment run: HTTP 403: This token is read-only.",
 		}},
 	} {
 		setGitCommandTestHome(t)
 		gitAPI := newGitAPI(t)
 		gitAPI.connected = "octo/storefront"
-		gitAPI.runStatus, gitAPI.runCode, gitAPI.runMessage = tc.status, tc.code, "branch main does not exist"
+		gitAPI.runStatus, gitAPI.runCode, gitAPI.runMessage = tc.status, tc.code, tc.message
 
-		_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+		_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy", "--force")
 		require.Error(t, err, tc.code)
 		for _, want := range tc.want {
 			assert.Contains(t, err.Error(), want, tc.code)
@@ -248,8 +337,8 @@ func TestDeployWhereTheAPICannotStartARun(t *testing.T) {
 
 		_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
 		require.Error(t, err, tc.name)
-		assert.Contains(t, err.Error(), "this Volcano API cannot start a Git deployment run on demand", tc.name)
-		assert.Contains(t, err.Error(), "Push to the production branch to deploy instead", tc.name)
+		assert.Contains(t, err.Error(), "this Volcano API cannot start a Git deployment run", tc.name)
+		assert.Contains(t, err.Error(), "push to the production branch to deploy", tc.name)
 	}
 }
 
@@ -276,3 +365,12 @@ func TestDeployTakesNoArguments(t *testing.T) {
 	_, starts, _ := gitAPI.sentRunBody()
 	assert.Zero(t, starts)
 }
+
+// neverTicker never ticks, so only the timer can end a wait.
+type neverTicker struct{}
+
+func (neverTicker) C() <-chan time.Time { return nil }
+
+func (neverTicker) Reset(time.Duration) {}
+
+func (neverTicker) Stop() {}

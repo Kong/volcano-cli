@@ -5348,8 +5348,8 @@ paths:
       description: |
         Lists the deployment runs Git auto deploy recorded for the project,
         newest push first. Each push to the production branch records one run,
-        which says whether the push deployed and, when it failed or was
-        skipped, why.
+        as does each `POST /projects/{id}/git-deployment-runs`, and each says
+        whether the commit deployed and, when it failed or was skipped, why.
 
         A run that applied migrations names the migration run it started on
         each database. Get one at
@@ -5414,11 +5414,26 @@ paths:
       tags:
         - Projects
         - Git Connections
-      summary: Deploy the production branch head
+      summary: Deploy the production branch now
       description: |
-        Starts a deployment run of the head of the project's production branch,
-        as a push to it would. With `force`, every configured function and
-        frontend deploys even when unchanged.
+        Queues a deployment run of the current head of the project's
+        production branch, exactly as a push of that commit would: the run
+        snapshots the project's Git deploy settings, supersedes a queued older
+        run, and is deployed by the same worker. Volcano reads the head
+        through the project owner's GitHub connection.
+
+        The run is queued even when `auto_deploy_enabled` is off: that setting
+        decides whether a push deploys on its own, and this is an explicit
+        request.
+
+        `force: true` deploys every configured function and frontend, even one
+        the `skip_unchanged` setting would leave on its current deployment; the
+        returned run then reports `skip_unchanged: false`.
+
+        Safe to retry. While a run for the same commit is queued or running,
+        the request queues nothing and returns that run, as a redelivered push
+        would. A forced request is refused with `git_deployment_run_in_progress`
+        instead when that run skips unchanged resources; retry once it ends.
       operationId: createGitDeploymentRun
       security:
         - UserToken: []
@@ -5433,13 +5448,15 @@ paths:
               $ref: '#/components/schemas/CreateGitDeploymentRunRequest'
       responses:
         '202':
-          description: The run was recorded
+          description: The queued run, or the queued or running run for the same commit
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitDeploymentRun'
         '400':
-          description: Malformed request body
+          description: |
+            Malformed request body. Code `feature_unavailable` means this
+            Volcano deployment does not deploy from Git.
           content:
             application/json:
               schema:
@@ -5451,31 +5468,46 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: Project not owned by the caller
+          description: |
+            Project not owned by the caller, or a read-only project access
+            token. Code `git_repository_access_lost` means the project owner's
+            GitHub connection or the Volcano GitHub App installation no longer
+            reaches the connected repository; reconnect it or grant access,
+            then retry.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '404':
-          description: Project not found, or no repository connected
+          description: |
+            Project not found. Code `git_connection_not_found` means the
+            project has no repository connected.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: The production branch head cannot be deployed
+          description: |
+            Code `git_reconnect_required`: the project owner's GitHub
+            connection is missing or expired, and the owner must reconnect
+            GitHub. Code `git_deployment_run_in_progress`: a forced request
+            met a queued or running run for the same commit that skips
+            unchanged resources. Code `git_connection_changed`: the repository
+            binding changed while the run was being queued; retry.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '422':
-          description: The production branch or its head cannot be resolved
+          description: |
+            Code `git_branch_not_found`: the production branch does not exist
+            in the repository, or the repository has no commits.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '500':
-          description: Failed to start the run
+        '429':
+          description: GitHub rate limited reading the branch (code `git_rate_limited`); retry shortly.
           content:
             application/json:
               schema:
@@ -27745,7 +27777,7 @@ components:
         - database
     GitDeploymentRun:
       type: object
-      description: One push's deployment through Git auto deploy.
+      description: One commit's deployment through Git auto deploy, from a push to the production branch or a `POST /projects/{id}/git-deployment-runs`.
       properties:
         id:
           type: string
@@ -27763,7 +27795,7 @@ components:
           description: 'Whether the run applies the commit''s migrations: the project''s `apply_migrations` Git deploy setting when the push arrived.'
         skip_unchanged:
           type: boolean
-          description: 'Whether the push asked to leave unchanged functions and frontends on their current deployments: the project''s `skip_unchanged` Git deploy setting when the push arrived. It took effect only where the `git_deploy.skip_unchanged` capability was available when the run deployed; otherwise the run deployed every function and frontend. False for runs recorded before the setting existed.'
+          description: 'Whether the push asked to leave unchanged functions and frontends on their current deployments: the project''s `skip_unchanged` Git deploy setting when the push arrived, and false for a run requested with `force: true`. It took effect only where the `git_deploy.skip_unchanged` capability was available when the run deployed; otherwise the run deployed every function and frontend. False for runs recorded before the setting existed.'
         migration_runs:
           type: array
           description: The migration runs the run started, one per database, ordered by database name. Empty when it started none.
@@ -27794,11 +27826,12 @@ components:
         - created_at
     CreateGitDeploymentRunRequest:
       type: object
-      description: How to deploy the production branch head.
+      additionalProperties: false
       properties:
         force:
           type: boolean
-          description: Deploy every configured function and frontend, even those whose content is unchanged. Defaults to false.
+          default: false
+          description: Deploy every configured function and frontend, even one the project's `skip_unchanged` setting would leave on its current deployment. Applies to this run only.
     PaginatedGitDeploymentRuns:
       type: object
       properties:

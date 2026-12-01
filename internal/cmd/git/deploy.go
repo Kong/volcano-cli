@@ -32,15 +32,19 @@ func newDeploy(deps cliruntime.Deps) *cobra.Command {
 the way a push to it would, without pushing. Use it after connecting a
 repository that already has commits, or to deploy again what is already there.
 
-The run follows the project's deploy settings, as a push does: see '%s'.
-A function or frontend whose content has not changed since its current
+The run follows the project's deploy settings, as a push does (see '%s'),
+except that it deploys even while auto-deploy is off. A function or frontend whose content has not changed since its current
 deployment stays on it, unless the project turned that off. Pass --force to
 deploy every configured function and frontend anyway.
 
-The command waits for the run to end and exits non-zero unless it succeeded.
-With --no-wait it returns once the run is recorded.
+Running it again while a run of the same commit is queued or running starts
+nothing and follows that run.
 
-This works with a project access token, so CI or an agent can run it. The
+The command waits for the run to end and exits non-zero unless it succeeded.
+With --no-wait it returns once the run is queued.
+
+This works with a project access token that is not read-only, so CI or an
+agent can run it. The
 project needs a connected repository first: see '%s'.`,
 			cliruntime.CommandPath(deps, "git status"),
 			cliruntime.CommandPath(deps, "git connect")),
@@ -57,7 +61,7 @@ project needs a connected repository first: see '%s'.`,
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Deploy every configured function and frontend, even if unchanged")
-	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Return once the run is recorded")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Return once the run is queued")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Emit the run as machine-readable JSON")
 	return cmd
 }
@@ -74,7 +78,7 @@ func runDeploy(ctx context.Context, opts deployOptions) error {
 	if err != nil {
 		return guide(opts.deps, err)
 	}
-	fmt.Fprintf(progress, "Started deployment run %s of %s at %s\n", run.Id, run.Branch, shortSHA(run.CommitSha))
+	fmt.Fprintf(progress, "Deploying %s at %s: run %s\n", run.Branch, shortSHA(run.CommitSha), run.Id)
 	switch {
 	case opts.force:
 		output.Note(progress, "--force: every configured function and frontend deploys, changed or not.")
@@ -91,7 +95,9 @@ func runDeploy(ctx context.Context, opts deployOptions) error {
 		}
 		run = ended
 	}
-	return writeRun(opts, run, deployRunOutcome(opts.deps, progress, run, opts.wait))
+	// A run can already have ended when the start returns it, such as an
+	// earlier run of the same commit; its outcome counts even with --no-wait.
+	return writeRun(opts, run, deployRunOutcome(opts.deps, progress, run, opts.wait || gitconnect.DeployRunDone(run)))
 }
 
 // writeRun emits the run as JSON when asked, then returns err, so a script
@@ -135,11 +141,10 @@ func deployRunOutcome(deps cliruntime.Deps, w io.Writer, run *apiclient.GitDeplo
 }
 
 // withRunHint names the command that fixes a run skipped for a reason the
-// project's own settings decide.
+// project's own settings decide. An on-demand run deploys while auto-deploy
+// is off, so auto_deploy_disabled cannot reach this command.
 func withRunHint(deps cliruntime.Deps, code string, err error) error {
 	switch code {
-	case "auto_deploy_disabled":
-		return fmt.Errorf("%w\nTurn it on with '%s'", err, cliruntime.CommandPath(deps, "git auto-deploy on"))
 	case "nothing_to_deploy":
 		return fmt.Errorf("%w\nSee what a push deploys with '%s'", err, cliruntime.CommandPath(deps, "git status"))
 	default:

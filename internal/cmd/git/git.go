@@ -88,13 +88,25 @@ func guide(deps cliruntime.Deps, err error) error {
 		return fmt.Errorf("%w\n\nSelect one with %s, or check VOLCANO_PROJECT_ID",
 			err, cliruntime.CommandPath(deps, "use <project>"))
 	case errors.Is(err, gitconnect.ErrDeployRunUnavailable):
-		return fmt.Errorf("%w\n\nIt predates on-demand runs. Push to the production branch to deploy instead", err)
+		return fmt.Errorf("%w\n\nIf this is local mode, that is expected unless the local stack runs the Git deploy "+
+			"worker. Otherwise this API does not offer on-demand runs yet: push to the production branch to deploy", err)
 	case errors.Is(err, gitconnect.ErrProductionBranchUnresolved):
-		return fmt.Errorf("%w\n\nCheck the branch with %s, and set it with %s",
+		return fmt.Errorf("%w\n\nCheck the branch with %s, and change it with %s",
 			err, cliruntime.CommandPath(deps, "git status"), cliruntime.CommandPath(deps, "git production-branch <branch>"))
 	case errors.Is(err, gitconnect.ErrRepositoryAccessLost):
 		return fmt.Errorf("%w\n\nGive the Volcano GitHub App access to the repository on GitHub, then run this command again. "+
 			"If the repository moved, connect it again with %s", err, cliruntime.CommandPath(deps, "git connect"))
+	case errors.Is(err, gitconnect.ErrReconnectRequired):
+		return fmt.Errorf("%w\n\nThe project owner must reconnect GitHub to Volcano, then run this command again. %s",
+			err, cannotConnectGitHub)
+	case errors.Is(err, gitconnect.ErrDeployRunInProgress):
+		return fmt.Errorf("%w\n\nRun %s without --force to follow that run, or run this command again once it ends",
+			err, cliruntime.CommandPath(deps, "git deploy"))
+	case errors.Is(err, gitconnect.ErrDeployRunConnectionChanged):
+		return fmt.Errorf("%w\n\nNothing was queued. Run %s to see where it stands, then run this command again",
+			err, cliruntime.CommandPath(deps, "git status"))
+	case errors.Is(err, gitconnect.ErrGitHubRateLimited):
+		return fmt.Errorf("%w\n\nNothing was queued. Wait a minute, then run this command again", err)
 	case errors.Is(err, gitconnect.ErrNotConnected):
 		// No hedging about the project: the ambiguous 404 behind this is
 		// resolved before it gets here.
