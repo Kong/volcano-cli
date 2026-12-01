@@ -13,10 +13,12 @@ import (
 )
 
 var (
-	// ErrDeployRunUnavailable indicates this API cannot start a deployment run
-	// on demand: it does not deploy from Git (local mode without the Git deploy
-	// worker, or no GitHub App), or it predates on-demand runs.
+	// ErrDeployRunUnavailable indicates this API does not deploy from Git at
+	// all: local mode without the Git deploy worker, or no GitHub App.
 	ErrDeployRunUnavailable = errors.New("this Volcano API cannot start a Git deployment run")
+	// ErrDeployRunNotOffered indicates an API older than on-demand runs: it
+	// answers the route as missing. Pushes still deploy there.
+	ErrDeployRunNotOffered = errors.New("this Volcano API does not offer on-demand Git deployment runs yet")
 	// ErrProductionBranchUnresolved indicates the production branch does not
 	// exist in the connected repository, or the repository has no commits.
 	ErrProductionBranchUnresolved = errors.New("the production branch has no commit to deploy")
@@ -102,7 +104,7 @@ func (s Service) deployRunError(err error) error {
 	switch {
 	case api.RouteMissing(err), api.Status(err) == http.StatusMethodNotAllowed:
 		// A platform release older than on-demand runs.
-		return api.WithCause(ErrDeployRunUnavailable, err)
+		return api.WithCause(ErrDeployRunNotOffered, err)
 	case api.Status(err) == http.StatusNotFound:
 		// Without a code, the route's 404 means the project does not exist.
 		authenticated, sessionErr := s.current()

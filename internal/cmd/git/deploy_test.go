@@ -272,7 +272,7 @@ func TestDeployExplainsTypedRefusals(t *testing.T) {
 	}{
 		{http.StatusBadRequest, "feature_unavailable", "This Volcano deployment does not deploy from Git.", []string{
 			"this Volcano API cannot start a Git deployment run: This Volcano deployment does not deploy from Git.",
-			"If this is local mode, that is expected",
+			"If this is local mode, that is expected", "Run against the cloud API",
 		}},
 		{http.StatusForbidden, "git_repository_access_lost", "The repository is no longer reachable.", []string{
 			"the connected repository is no longer reachable through the project owner's GitHub connection: The repository is no longer reachable.",
@@ -337,8 +337,8 @@ func TestDeployWhereTheAPICannotStartARun(t *testing.T) {
 
 		_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
 		require.Error(t, err, tc.name)
-		assert.Contains(t, err.Error(), "this Volcano API cannot start a Git deployment run", tc.name)
-		assert.Contains(t, err.Error(), "push to the production branch to deploy", tc.name)
+		assert.Contains(t, err.Error(), "this Volcano API does not offer on-demand Git deployment runs yet", tc.name)
+		assert.Contains(t, err.Error(), "Push to the production branch to deploy instead", tc.name)
 	}
 }
 
@@ -374,3 +374,19 @@ func (neverTicker) C() <-chan time.Time { return nil }
 func (neverTicker) Reset(time.Duration) {}
 
 func (neverTicker) Stop() {}
+
+// Text from the platform is printed without terminal control characters.
+func TestDeployStripsControlCharactersFromTheRun(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runSteps = []map[string]any{
+		{"status": "pending"},
+		{"status": "odd\x1b[2J", "error": map[string]any{"code": "bad\x1b[31m", "message": "boom\x1b[0m"}},
+	}
+
+	out, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.NotContains(t, out, "\x1b")
+}

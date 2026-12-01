@@ -33,9 +33,10 @@ the way a push to it would, without pushing. Use it after connecting a
 repository that already has commits, or to deploy again what is already there.
 
 The run follows the project's deploy settings, as a push does (see '%s'),
-except that it deploys even while auto-deploy is off. A function or frontend whose content has not changed since its current
-deployment stays on it, unless the project turned that off. Pass --force to
-deploy every configured function and frontend anyway.
+except that it deploys even while auto-deploy is off. A function or frontend
+whose content has not changed since its current deployment stays on it, unless
+the project turned that off. Pass --force to deploy every configured function
+and frontend anyway.
 
 Running it again while a run of the same commit is queued or running starts
 nothing and follows that run.
@@ -44,8 +45,7 @@ The command waits for the run to end and exits non-zero unless it succeeded.
 With --no-wait it returns once the run is queued.
 
 This works with a project access token that is not read-only, so CI or an
-agent can run it. The
-project needs a connected repository first: see '%s'.`,
+agent can run it. The project needs a connected repository first: see '%s'.`,
 			cliruntime.CommandPath(deps, "git status"),
 			cliruntime.CommandPath(deps, "git connect")),
 		Example: "  volcano git deploy\n  volcano git deploy --force\n  volcano git deploy --no-wait --json",
@@ -88,7 +88,7 @@ func runDeploy(ctx context.Context, opts deployOptions) error {
 
 	if opts.wait {
 		ended, err := service.WaitDeployRun(ctx, run, func(latest *apiclient.GitDeploymentRun) {
-			fmt.Fprintf(progress, "  %s\n", theme.Status(string(latest.Status), on))
+			fmt.Fprintf(progress, "  %s\n", theme.Status(theme.StripControl(string(latest.Status)), on))
 		})
 		if err != nil {
 			return writeRun(opts, ended, fmt.Errorf("stopped waiting for deployment run %s, which carries on: %w", run.Id, err))
@@ -122,7 +122,7 @@ func deployRunOutcome(deps cliruntime.Deps, w io.Writer, run *apiclient.GitDeplo
 	}
 	code, message := "unknown", "the run reported no reason"
 	if run.Error != nil {
-		code, message = run.Error.Code, theme.StripControl(run.Error.Message)
+		code, message = theme.StripControl(run.Error.Code), theme.StripControl(run.Error.Message)
 	}
 	switch run.Status {
 	case apiclient.GitDeploymentRunStatusSucceeded:
@@ -136,7 +136,7 @@ func deployRunOutcome(deps cliruntime.Deps, w io.Writer, run *apiclient.GitDeplo
 	default:
 		// failed, and any status this CLI does not know, which the contract
 		// says to treat as a failure.
-		return fmt.Errorf("deployment run %s %s (%s): %s", run.Id, run.Status, code, message)
+		return fmt.Errorf("deployment run %s %s (%s): %s", run.Id, theme.StripControl(string(run.Status)), code, message)
 	}
 }
 

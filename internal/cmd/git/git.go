@@ -88,8 +88,10 @@ func guide(deps cliruntime.Deps, err error) error {
 		return fmt.Errorf("%w\n\nSelect one with %s, or check VOLCANO_PROJECT_ID",
 			err, cliruntime.CommandPath(deps, "use <project>"))
 	case errors.Is(err, gitconnect.ErrDeployRunUnavailable):
-		return fmt.Errorf("%w\n\nIf this is local mode, that is expected unless the local stack runs the Git deploy "+
-			"worker. Otherwise this API does not offer on-demand runs yet: push to the production branch to deploy", err)
+		return fmt.Errorf("%w\n\nIf this is local mode, that is expected: the local stack deploys nothing from Git "+
+			"unless it runs the Git deploy worker with GitHub App settings. Run against the cloud API", err)
+	case errors.Is(err, gitconnect.ErrDeployRunNotOffered):
+		return fmt.Errorf("%w\n\nPush to the production branch to deploy instead", err)
 	case errors.Is(err, gitconnect.ErrProductionBranchUnresolved):
 		return fmt.Errorf("%w\n\nCheck the branch with %s, and change it with %s",
 			err, cliruntime.CommandPath(deps, "git status"), cliruntime.CommandPath(deps, "git production-branch <branch>"))

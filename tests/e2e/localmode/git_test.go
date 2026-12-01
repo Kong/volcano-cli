@@ -40,12 +40,15 @@ func requireLocalModeLeavesGitToTheCloud(t *testing.T, binary string, env []stri
 
 	// Without the Git deploy worker the local stack deploys nothing from Git,
 	// so an on-demand run is refused as unavailable rather than unconnected.
+	// A local image older than on-demand runs has no route for it at all.
 	output, err := runVolcanoLocalModeE2EAllowFailure(t, binary, local, dir, "git", "deploy")
 	if err == nil {
 		t.Fatalf("expected volcano git deploy to fail against the local stack\n%s", output)
 	}
-	requireContains(t, output, "this Volcano API cannot start a Git deployment run")
-	requireContains(t, output, "If this is local mode, that is expected")
+	if !strings.Contains(output, "this Volcano API does not offer on-demand Git deployment runs yet") {
+		requireContains(t, output, "this Volcano API cannot start a Git deployment run")
+		requireContains(t, output, "If this is local mode, that is expected")
+	}
 	requireNotContains(t, output, "Connect one with")
 
 	for _, args := range [][]string{
