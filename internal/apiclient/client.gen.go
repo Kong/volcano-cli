@@ -59458,6 +59458,7 @@ type CreateGitDeploymentRunClientResponse struct {
 	JSON409      *Error
 	JSON422      *Error
 	JSON429      *Error
+	JSON503      *Error
 }
 
 // Status returns HTTPResponse.Status
@@ -81435,6 +81436,13 @@ func ParseCreateGitDeploymentRunClientResponse(rsp *http.Response) (*CreateGitDe
 			return nil, err
 		}
 		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

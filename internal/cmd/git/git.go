@@ -108,7 +108,10 @@ func guide(deps cliruntime.Deps, err error) error {
 		return fmt.Errorf("%w\n\nNothing was queued. Run %s to see where it stands, then run this command again",
 			err, cliruntime.CommandPath(deps, "git status"))
 	case errors.Is(err, gitconnect.ErrGitHubRateLimited):
-		return fmt.Errorf("%w\n\nNothing was queued. Wait a minute, then run this command again", err)
+		return fmt.Errorf("%w\n\nNothing was queued. Starting a run spends the project owner's hourly budget of GitHub "+
+			"reads, which it shares with checks of the owner's push access. Run this command again once it allows", err)
+	case errors.Is(err, gitconnect.ErrDeployRunBusy):
+		return fmt.Errorf("%w\n\nNothing was queued. Run this command again shortly", err)
 	case errors.Is(err, gitconnect.ErrNotConnected):
 		// No hedging about the project: the ambiguous 404 behind this is
 		// resolved before it gets here.

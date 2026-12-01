@@ -294,9 +294,14 @@ func TestDeployExplainsTypedRefusals(t *testing.T) {
 			"the production branch has no commit to deploy: The production branch was not found.",
 			"change it with volcano git production-branch <branch>",
 		}},
-		{http.StatusTooManyRequests, "git_rate_limited", "Try again shortly.", []string{
-			"GitHub rate limited reading the production branch: Try again shortly.",
-			"Wait a minute, then run this command again",
+		{http.StatusTooManyRequests, "git_rate_limited", "Try again after Retry-After.", []string{
+			"too many GitHub reads with the project owner's token: Try again after Retry-After. (try again in 2m0s)",
+			"spends the project owner's hourly budget of GitHub reads",
+		}},
+		// The budget could not be read; the refusal has no code.
+		{http.StatusServiceUnavailable, "", "The run could not be started now.", []string{
+			"the run could not be started now (try again in 2m0s)",
+			"Nothing was queued. Run this command again shortly",
 		}},
 		// A code this CLI does not know keeps the platform's own words.
 		{http.StatusConflict, "something_new", "Something new happened.", []string{
@@ -311,6 +316,7 @@ func TestDeployExplainsTypedRefusals(t *testing.T) {
 		gitAPI := newGitAPI(t)
 		gitAPI.connected = "octo/storefront"
 		gitAPI.runStatus, gitAPI.runCode, gitAPI.runMessage = tc.status, tc.code, tc.message
+		gitAPI.runRetryAfter = "120"
 
 		_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy", "--force")
 		require.Error(t, err, tc.code)

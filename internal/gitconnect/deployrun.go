@@ -34,8 +34,12 @@ var (
 	// ErrDeployRunConnectionChanged indicates the binding changed while the run
 	// was being queued. Nothing was queued; a retry reads the new binding.
 	ErrDeployRunConnectionChanged = errors.New("the project's repository connection changed while the run was being queued")
-	// ErrGitHubRateLimited indicates GitHub rate limited reading the branch.
-	ErrGitHubRateLimited = errors.New("GitHub rate limited reading the production branch")
+	// ErrGitHubRateLimited indicates the hourly budget of GitHub reads with the
+	// project owner's token is used up, or GitHub itself rate limited the read.
+	ErrGitHubRateLimited = errors.New("too many GitHub reads with the project owner's token")
+	// ErrDeployRunBusy indicates the platform could not check that budget, so
+	// it did not ask GitHub. A later try can succeed.
+	ErrDeployRunBusy = errors.New("the run could not be started now")
 	// ErrDeployRunWaitTimedOut reports a run that had not ended when the CLI
 	// stopped waiting for it. The run carries on.
 	ErrDeployRunWaitTimedOut = errors.New("the deployment run had not ended")
@@ -97,11 +101,13 @@ func (s Service) deployRunError(err error) error {
 	}
 	if sentinel, ok := known[api.Code(err)]; ok {
 		if message := api.Message(err); message != "" {
-			return api.WithCause(fmt.Errorf("%w: %s", sentinel, message), err)
+			return api.WithCause(fmt.Errorf("%w: %s%s", sentinel, message, retryIn(err)), err)
 		}
-		return api.WithCause(sentinel, err)
+		return api.WithCause(fmt.Errorf("%w%s", sentinel, retryIn(err)), err)
 	}
 	switch {
+	case api.Status(err) == http.StatusServiceUnavailable:
+		return api.WithCause(fmt.Errorf("%w%s", ErrDeployRunBusy, retryIn(err)), err)
 	case api.RouteMissing(err), api.Status(err) == http.StatusMethodNotAllowed:
 		// A platform release older than on-demand runs.
 		return api.WithCause(ErrDeployRunNotOffered, err)
@@ -116,6 +122,17 @@ func (s Service) deployRunError(err error) error {
 		return fmt.Errorf("%w: %w", ErrNotAuthenticated, err)
 	}
 	return classify(err, "failed to start a deployment run")
+}
+
+// retryIn says when the refusal's Retry-After allows another try, or nothing
+// when it named no time.
+func retryIn(err error) string {
+	now := time.Now()
+	at, ok := api.RetryAt(err, now)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(" (try again in %s)", max(at.Sub(now), 0).Round(time.Second))
 }
 
 // DeployRunDone reports whether a run has ended. A status this CLI does not

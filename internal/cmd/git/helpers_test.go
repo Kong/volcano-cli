@@ -251,6 +251,8 @@ type gitAPI struct {
 	runStatus  int
 	runCode    string
 	runMessage string
+	// runRetryAfter is the refusal's Retry-After header, when set.
+	runRetryAfter string
 	// runRouteMissing answers the start the way a platform without on-demand
 	// runs does: a bare 404 from the router, not the API's JSON error.
 	runRouteMissing bool
@@ -739,6 +741,9 @@ func (a *gitAPI) serveStartRun(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	case a.runStatus != 0:
+		if a.runRetryAfter != "" {
+			w.Header().Set("Retry-After", a.runRetryAfter)
+		}
 		payload := map[string]any{"error": a.runMessage}
 		if a.runCode != "" {
 			payload["code"] = a.runCode

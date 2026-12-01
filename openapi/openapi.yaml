@@ -5430,6 +5430,9 @@ paths:
         the `skip_unchanged` setting would leave on its current deployment; the
         returned run then reports `skip_unchanged: false`.
 
+        Each request reads GitHub with the project owner's token and counts
+        against the owner-token budget described under `429`.
+
         Safe to retry. While a run for the same commit is queued or running,
         the request queues nothing and returns that run, as a redelivered push
         would. A forced request is refused with `git_deployment_run_in_progress`
@@ -5507,7 +5510,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '429':
-          description: GitHub rate limited reading the branch (code `git_rate_limited`); retry shortly.
+          description: |
+            Code `git_rate_limited`. Reading the branch head spends the project
+            owner's GitHub rate limit, so these requests share the hourly budget
+            of `GET /projects/{id}/git-connection/owner-push`: 120 per project
+            and 600 per owner across their projects. Over it, the request is
+            refused before GitHub is asked. GitHub's own rate limit answers the
+            same way. Try again after `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds until the budget's hour ends, or GitHub's limit resets.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            The budget could not be read, so GitHub was not asked. Try again
+            after `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema:
+                type: integer
           content:
             application/json:
               schema:

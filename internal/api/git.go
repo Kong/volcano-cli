@@ -161,8 +161,14 @@ func (c *Client) CreateGitDeploymentRun(ctx context.Context, projectID uuid.UUID
 	if err != nil {
 		return nil, err
 	}
-	return apiResult(resp.StatusCode(), resp.Body, resp.JSON202,
-		resp.JSON400, resp.JSON401, resp.JSON403, resp.JSON404, resp.JSON409, resp.JSON422, resp.JSON429)
+	run, err := apiResult(resp.StatusCode(), resp.Body, resp.JSON202,
+		resp.JSON400, resp.JSON401, resp.JSON403, resp.JSON404, resp.JSON409, resp.JSON422, resp.JSON429, resp.JSON503)
+	if err != nil && resp.HTTPResponse != nil {
+		// A 429 or 503 says when the owner-token budget or GitHub allows
+		// another try.
+		return nil, withRetryAfter(err, resp.HTTPResponse.Header)
+	}
+	return run, err
 }
 
 // GetGitDeploymentRun returns one Git deployment run of a project.
