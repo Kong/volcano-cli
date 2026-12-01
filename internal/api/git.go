@@ -148,3 +148,28 @@ func (c *Client) UpdateProjectGitDeploySettings(
 	return apiResult(resp.StatusCode(), resp.Body, resp.JSON200,
 		resp.JSON400, resp.JSON401, resp.JSON403, resp.JSON404, resp.JSON409, resp.JSON500)
 }
+
+// CreateGitDeploymentRun starts a deployment run of the head of the project's
+// production branch, as a push to it would. force deploys every configured
+// function and frontend, even those a push would leave unchanged.
+func (c *Client) CreateGitDeploymentRun(ctx context.Context, projectID uuid.UUID, force bool) (*apiclient.GitDeploymentRun, error) {
+	body := apiclient.CreateGitDeploymentRunJSONRequestBody{}
+	if force {
+		body.Force = &force
+	}
+	resp, err := c.client.CreateGitDeploymentRunWithResponse(ctx, projectID, body)
+	if err != nil {
+		return nil, err
+	}
+	return apiResult(resp.StatusCode(), resp.Body, resp.JSON202,
+		resp.JSON400, resp.JSON401, resp.JSON403, resp.JSON404, resp.JSON409, resp.JSON422, resp.JSON500)
+}
+
+// GetGitDeploymentRun returns one Git deployment run of a project.
+func (c *Client) GetGitDeploymentRun(ctx context.Context, projectID, runID uuid.UUID) (*apiclient.GitDeploymentRun, error) {
+	resp, err := c.client.GetGitDeploymentRunWithResponse(ctx, projectID, runID)
+	if err != nil {
+		return nil, err
+	}
+	return apiResult(resp.StatusCode(), resp.Body, resp.JSON200, resp.JSON401, resp.JSON403, resp.JSON404)
+}

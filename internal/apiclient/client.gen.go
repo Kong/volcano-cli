@@ -7462,6 +7462,12 @@ type CreateFunctionSchedulerRequest struct {
 	Schedule ScheduleRequest `json:"schedule"`
 }
 
+// CreateGitDeploymentRunRequest How to deploy the production branch head.
+type CreateGitDeploymentRunRequest struct {
+	// Force Deploy every configured function and frontend, even those whose content is unchanged. Defaults to false.
+	Force *bool `json:"force,omitempty"`
+}
+
 // CreateOAuthConfigRequest defines model for CreateOAuthConfigRequest.
 type CreateOAuthConfigRequest struct {
 	// ClientId Required for non-device providers. Must not be provided for `provider=device`; server always auto-generates it.
@@ -10117,6 +10123,9 @@ type GitDeploymentRun struct {
 
 	// MigrationRuns The migration runs the run started, one per database, ordered by database name. Empty when it started none.
 	MigrationRuns []GitDeploymentMigrationRun `json:"migration_runs"`
+
+	// SkipUnchanged Whether the push asked to leave unchanged functions and frontends on their current deployments: the project's `skip_unchanged` Git deploy setting when the push arrived. It took effect only where the `git_deploy.skip_unchanged` capability was available when the run deployed; otherwise the run deployed every function and frontend. False for runs recorded before the setting existed.
+	SkipUnchanged bool `json:"skip_unchanged"`
 
 	// StartedAt When a worker first picked the run up.
 	StartedAt *time.Time `json:"started_at,omitempty"`
@@ -18454,6 +18463,9 @@ type SetProjectGitRootDirectoryJSONRequestBody = SetProjectGitRootDirectoryReque
 // UpdateProjectGitDeploySettingsJSONRequestBody defines body for UpdateProjectGitDeploySettings for application/json ContentType.
 type UpdateProjectGitDeploySettingsJSONRequestBody = UpdateProjectGitDeploySettingsRequest
 
+// CreateGitDeploymentRunJSONRequestBody defines body for CreateGitDeploymentRun for application/json ContentType.
+type CreateGitDeploymentRunJSONRequestBody = CreateGitDeploymentRunRequest
+
 // UpdateIssueJSONRequestBody defines body for UpdateIssue for application/json ContentType.
 type UpdateIssueJSONRequestBody = UpdateIssueRequest
 
@@ -20964,6 +20976,11 @@ type ClientInterface interface {
 
 	// ListGitDeploymentRuns request
 	ListGitDeploymentRuns(ctx context.Context, id ProjectId, params *ListGitDeploymentRunsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateGitDeploymentRunWithBody request with any body
+	CreateGitDeploymentRunWithBody(ctx context.Context, id ProjectId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateGitDeploymentRun(ctx context.Context, id ProjectId, body CreateGitDeploymentRunJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetGitDeploymentRun request
 	GetGitDeploymentRun(ctx context.Context, id ProjectId, runId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -25767,6 +25784,30 @@ func (c *Client) UpdateProjectGitDeploySettings(ctx context.Context, id ProjectI
 
 func (c *Client) ListGitDeploymentRuns(ctx context.Context, id ProjectId, params *ListGitDeploymentRunsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListGitDeploymentRunsRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateGitDeploymentRunWithBody(ctx context.Context, id ProjectId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateGitDeploymentRunRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateGitDeploymentRun(ctx context.Context, id ProjectId, body CreateGitDeploymentRunJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateGitDeploymentRunRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -42331,6 +42372,53 @@ func NewListGitDeploymentRunsRequest(server string, id ProjectId, params *ListGi
 	return req, nil
 }
 
+// NewCreateGitDeploymentRunRequest calls the generic CreateGitDeploymentRun builder with application/json body
+func NewCreateGitDeploymentRunRequest(server string, id ProjectId, body CreateGitDeploymentRunJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateGitDeploymentRunRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewCreateGitDeploymentRunRequestWithBody generates requests for CreateGitDeploymentRun with any type of body
+func NewCreateGitDeploymentRunRequestWithBody(server string, id ProjectId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/projects/%s/git-deployment-runs", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetGitDeploymentRunRequest generates requests for GetGitDeploymentRun
 func NewGetGitDeploymentRunRequest(server string, id ProjectId, runId openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -49846,6 +49934,11 @@ type ClientWithResponsesInterface interface {
 
 	// ListGitDeploymentRunsWithResponse request
 	ListGitDeploymentRunsWithResponse(ctx context.Context, id ProjectId, params *ListGitDeploymentRunsParams, reqEditors ...RequestEditorFn) (*ListGitDeploymentRunsClientResponse, error)
+
+	// CreateGitDeploymentRunWithBodyWithResponse request with any body
+	CreateGitDeploymentRunWithBodyWithResponse(ctx context.Context, id ProjectId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateGitDeploymentRunClientResponse, error)
+
+	CreateGitDeploymentRunWithResponse(ctx context.Context, id ProjectId, body CreateGitDeploymentRunJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateGitDeploymentRunClientResponse, error)
 
 	// GetGitDeploymentRunWithResponse request
 	GetGitDeploymentRunWithResponse(ctx context.Context, id ProjectId, runId openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetGitDeploymentRunClientResponse, error)
@@ -59354,6 +59447,43 @@ func (r ListGitDeploymentRunsClientResponse) ContentType() string {
 	return ""
 }
 
+type CreateGitDeploymentRunClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON202      *GitDeploymentRun
+	JSON400      *Error
+	JSON401      *Error
+	JSON403      *Error
+	JSON404      *Error
+	JSON409      *Error
+	JSON422      *Error
+	JSON500      *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateGitDeploymentRunClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateGitDeploymentRunClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateGitDeploymentRunClientResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetGitDeploymentRunClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -66514,6 +66644,23 @@ func (c *ClientWithResponses) ListGitDeploymentRunsWithResponse(ctx context.Cont
 		return nil, err
 	}
 	return ParseListGitDeploymentRunsClientResponse(rsp)
+}
+
+// CreateGitDeploymentRunWithBodyWithResponse request with arbitrary body returning *CreateGitDeploymentRunClientResponse
+func (c *ClientWithResponses) CreateGitDeploymentRunWithBodyWithResponse(ctx context.Context, id ProjectId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateGitDeploymentRunClientResponse, error) {
+	rsp, err := c.CreateGitDeploymentRunWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateGitDeploymentRunClientResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateGitDeploymentRunWithResponse(ctx context.Context, id ProjectId, body CreateGitDeploymentRunJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateGitDeploymentRunClientResponse, error) {
+	rsp, err := c.CreateGitDeploymentRun(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateGitDeploymentRunClientResponse(rsp)
 }
 
 // GetGitDeploymentRunWithResponse request returning *GetGitDeploymentRunClientResponse
@@ -81213,6 +81360,81 @@ func ParseListGitDeploymentRunsClientResponse(rsp *http.Response) (*ListGitDeplo
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateGitDeploymentRunClientResponse parses an HTTP response from a CreateGitDeploymentRunWithResponse call
+func ParseCreateGitDeploymentRunClientResponse(rsp *http.Response) (*CreateGitDeploymentRunClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateGitDeploymentRunClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest GitDeploymentRun
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 

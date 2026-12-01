@@ -62,6 +62,7 @@ const githubProvider = "github"
 
 // Service performs project git-connection work for the current project.
 type Service struct {
+	deps     cliruntime.Deps
 	sessions clisession.Factory
 	pinned   *pinnedProject
 }
@@ -78,7 +79,7 @@ type pinnedProject struct {
 
 // NewService returns a git connection service.
 func NewService(deps cliruntime.Deps) Service {
-	return Service{sessions: clisession.NewFactory(deps), pinned: &pinnedProject{}}
+	return Service{deps: deps, sessions: clisession.NewFactory(deps), pinned: &pinnedProject{}}
 }
 
 // current returns the project session this service is pinned to.

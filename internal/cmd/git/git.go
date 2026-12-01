@@ -35,6 +35,7 @@ an empty repository once; Volcano pushes that first commit itself.`,
 	cmd.AddCommand(newFunctions(deps))
 	cmd.AddCommand(newMigrations(deps))
 	cmd.AddCommand(newFrontend(deps))
+	cmd.AddCommand(newDeploy(deps))
 	cmd.AddCommand(newExport(deps))
 	cmd.AddCommand(newDisconnect(deps))
 	return cmd
@@ -86,6 +87,14 @@ func guide(deps cliruntime.Deps, err error) error {
 	case errors.Is(err, gitconnect.ErrProjectNotFound):
 		return fmt.Errorf("%w\n\nSelect one with %s, or check VOLCANO_PROJECT_ID",
 			err, cliruntime.CommandPath(deps, "use <project>"))
+	case errors.Is(err, gitconnect.ErrDeployRunUnavailable):
+		return fmt.Errorf("%w\n\nIt predates on-demand runs. Push to the production branch to deploy instead", err)
+	case errors.Is(err, gitconnect.ErrProductionBranchUnresolved):
+		return fmt.Errorf("%w\n\nCheck the branch with %s, and set it with %s",
+			err, cliruntime.CommandPath(deps, "git status"), cliruntime.CommandPath(deps, "git production-branch <branch>"))
+	case errors.Is(err, gitconnect.ErrRepositoryAccessLost):
+		return fmt.Errorf("%w\n\nGive the Volcano GitHub App access to the repository on GitHub, then run this command again. "+
+			"If the repository moved, connect it again with %s", err, cliruntime.CommandPath(deps, "git connect"))
 	case errors.Is(err, gitconnect.ErrNotConnected):
 		// No hedging about the project: the ambiguous 404 behind this is
 		// resolved before it gets here.

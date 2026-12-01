@@ -5410,6 +5410,76 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+    post:
+      tags:
+        - Projects
+        - Git Connections
+      summary: Deploy the production branch head
+      description: |
+        Starts a deployment run of the head of the project's production branch,
+        as a push to it would. With `force`, every configured function and
+        frontend deploys even when unchanged.
+      operationId: createGitDeploymentRun
+      security:
+        - UserToken: []
+        - ProjectAccessToken: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGitDeploymentRunRequest'
+      responses:
+        '202':
+          description: The run was recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitDeploymentRun'
+        '400':
+          description: Malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized - invalid or missing token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Project not owned by the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Project not found, or no repository connected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The production branch head cannot be deployed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: The production branch or its head cannot be resolved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Failed to start the run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /projects/{id}/git-deployment-runs/{runId}:
     get:
       tags:
@@ -27691,6 +27761,9 @@ components:
         apply_migrations:
           type: boolean
           description: 'Whether the run applies the commit''s migrations: the project''s `apply_migrations` Git deploy setting when the push arrived.'
+        skip_unchanged:
+          type: boolean
+          description: 'Whether the push asked to leave unchanged functions and frontends on their current deployments: the project''s `skip_unchanged` Git deploy setting when the push arrived. It took effect only where the `git_deploy.skip_unchanged` capability was available when the run deployed; otherwise the run deployed every function and frontend. False for runs recorded before the setting existed.'
         migration_runs:
           type: array
           description: The migration runs the run started, one per database, ordered by database name. Empty when it started none.
@@ -27716,8 +27789,16 @@ components:
         - branch
         - commit_sha
         - apply_migrations
+        - skip_unchanged
         - migration_runs
         - created_at
+    CreateGitDeploymentRunRequest:
+      type: object
+      description: How to deploy the production branch head.
+      properties:
+        force:
+          type: boolean
+          description: Deploy every configured function and frontend, even those whose content is unchanged. Defaults to false.
     PaginatedGitDeploymentRuns:
       type: object
       properties:
