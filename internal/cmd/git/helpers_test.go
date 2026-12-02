@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -30,6 +32,7 @@ const (
 	deploySettings  = "/projects/" + gitProjectID + "/git-deploy-settings"
 	connectionsPath = "/user/git/connections"
 	sourceExport    = "/projects/" + gitProjectID + "/source-export"
+	gitRunID        = "99999999-9999-4999-8999-999999999999"
 
 	originRemoteOutput = "origin\tgit@github.com:octo/storefront.git (fetch)\n" +
 		"origin\tgit@github.com:octo/storefront.git (push)\n"
@@ -114,9 +117,25 @@ func (r *gitRunner) ran() []string {
 
 func executeGitCommand(t *testing.T, server *httptest.Server, runner *gitRunner, stdin string, args ...string) (string, error) {
 	t.Helper()
-	deps := cliruntime.Deps{HTTPClient: server.Client(), APIBaseURL: server.URL}
+	return executeGitCommandWith(t, server, runner, nil, stdin, args...)
+}
+
+// executeGitCommandWith is executeGitCommand with deps adjusted by change,
+// such as a timer that fires at once.
+func executeGitCommandWith(
+	t *testing.T, server *httptest.Server, runner *gitRunner, change func(*cliruntime.Deps), stdin string, args ...string,
+) (string, error) {
+	t.Helper()
+	deps := cliruntime.Deps{
+		HTTPClient: server.Client(),
+		APIBaseURL: server.URL,
+		NewTicker:  func(time.Duration) cliruntime.Ticker { return tickNow{} },
+	}
 	if runner != nil {
 		deps.GitCommandRunner = runner
+	}
+	if change != nil {
+		change(&deps)
 	}
 
 	cmd := New(deps)
@@ -228,8 +247,30 @@ type gitAPI struct {
 	// platform does once the first commit was reserved.
 	cancelConsumes bool
 
+	// runStatus, runCode and runMessage make the deployment-run start refuse.
+	runStatus  int
+	runCode    string
+	runMessage string
+	// runRetryAfter is the refusal's Retry-After header, when set.
+	runRetryAfter string
+	// runRouteMissing answers the start the way a platform without on-demand
+	// runs does: a bare 404 from the router, not the API's JSON error.
+	runRouteMissing bool
+	// runSteps are the run as successive reads report it, the last repeated;
+	// the start answers the first. Empty means a run that stays pending.
+	runSteps []map[string]any
+	// runReadStatus fails every run read after the start; runReadFailures
+	// limits that to the first reads, zero meaning all of them.
+	runReadStatus   int
+	runReadFailures int
+
 	mu          sync.Mutex
 	connectBody map[string]any
+	// runBody is what the deployment-run start was sent, nil when it was sent
+	// nothing; runStarts and runReads count calls.
+	runBody   map[string]any
+	runStarts int
+	runReads  int
 	// exportBody is what the export was sent; exports and cancels count calls.
 	exportBody map[string]any
 	exports    int
@@ -311,6 +352,10 @@ func (a *gitAPI) handle(w http.ResponseWriter, r *http.Request) {
 		a.serveExport(w, r)
 	case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/source-export"):
 		a.serveCancelExport(w)
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-deployment-runs"):
+		a.serveStartRun(w, r)
+	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/git-deployment-runs/"):
+		a.serveRun(w)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/git-deploy-settings"):
 		a.serveDeploySettings(w)
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/git-deploy-settings"):
@@ -681,6 +726,77 @@ func (a *gitAPI) exportCalls() (exports, cancels int) {
 	return a.exports, a.cancels
 }
 
+// serveStartRun records a deployment run of the production branch head,
+// answering 404 for a project with no repository, as the binding routes do.
+func (a *gitAPI) serveStartRun(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.runStarts++
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+		a.runBody = body
+	}
+	switch {
+	case a.runRouteMissing:
+		http.NotFound(w, r)
+		return
+	case a.runStatus != 0:
+		if a.runRetryAfter != "" {
+			w.Header().Set("Retry-After", a.runRetryAfter)
+		}
+		payload := map[string]any{"error": a.runMessage}
+		if a.runCode != "" {
+			payload["code"] = a.runCode
+		}
+		writeGitJSON(a.t, w, a.runStatus, payload)
+		return
+	case a.projectMissing:
+		writeGitJSON(a.t, w, http.StatusNotFound, map[string]any{"error": "project not found"})
+		return
+	case a.connected == "":
+		writeGitJSON(a.t, w, http.StatusNotFound, map[string]any{
+			"error": "This project has no repository connected.", "code": "git_connection_not_found",
+		})
+		return
+	}
+	writeGitJSON(a.t, w, http.StatusAccepted, a.runAt(0))
+}
+
+func (a *gitAPI) serveRun(w http.ResponseWriter) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.runReads++
+	if a.runReadStatus != 0 && (a.runReadFailures == 0 || a.runReads <= a.runReadFailures) {
+		writeGitJSON(a.t, w, a.runReadStatus, map[string]any{"error": "run read failed"})
+		return
+	}
+	writeGitJSON(a.t, w, http.StatusOK, a.runAt(a.runReads))
+}
+
+// runAt is the run as the read numbered step reports it.
+func (a *gitAPI) runAt(step int) map[string]any {
+	run := map[string]any{
+		"id":               gitRunID,
+		"status":           "pending",
+		"branch":           "main",
+		"commit_sha":       "6f2b1c9a4e8d3f7b0a5c2e9d1f4b8a6c3e7d0b25",
+		"apply_migrations": false,
+		"skip_unchanged":   true,
+		"migration_runs":   []any{},
+		"created_at":       "2026-12-01T00:00:00Z",
+	}
+	if len(a.runSteps) > 0 {
+		maps.Copy(run, a.runSteps[min(step, len(a.runSteps)-1)])
+	}
+	return run
+}
+
+func (a *gitAPI) sentRunBody() (body map[string]any, starts, reads int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.runBody, a.runStarts, a.runReads
+}
+
 func (a *gitAPI) sentSettingsBody() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -794,3 +910,27 @@ func writeGitJSON(t *testing.T, w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	require.NoError(t, json.NewEncoder(w).Encode(value))
 }
+
+// tickNow is a ticker that is always ready, so a wait polls again at once.
+type tickNow struct{}
+
+func (tickNow) C() <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- time.Now()
+	return ch
+}
+
+func (tickNow) Reset(time.Duration) {}
+
+func (tickNow) Stop() {}
+
+// firedTimer is a timer that has already fired.
+type firedTimer struct{}
+
+func (firedTimer) C() <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- time.Now()
+	return ch
+}
+
+func (firedTimer) Stop() {}

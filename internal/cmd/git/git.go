@@ -35,6 +35,7 @@ an empty repository once; Volcano pushes that first commit itself.`,
 	cmd.AddCommand(newFunctions(deps))
 	cmd.AddCommand(newMigrations(deps))
 	cmd.AddCommand(newFrontend(deps))
+	cmd.AddCommand(newDeploy(deps))
 	cmd.AddCommand(newExport(deps))
 	cmd.AddCommand(newDisconnect(deps))
 	return cmd
@@ -86,6 +87,31 @@ func guide(deps cliruntime.Deps, err error) error {
 	case errors.Is(err, gitconnect.ErrProjectNotFound):
 		return fmt.Errorf("%w\n\nSelect one with %s, or check VOLCANO_PROJECT_ID",
 			err, cliruntime.CommandPath(deps, "use <project>"))
+	case errors.Is(err, gitconnect.ErrDeployRunUnavailable):
+		return fmt.Errorf("%w\n\nIf this is local mode, that is expected: the local stack deploys nothing from Git "+
+			"unless it runs the Git deploy worker with GitHub App settings. Run against the cloud API", err)
+	case errors.Is(err, gitconnect.ErrDeployRunNotOffered):
+		return fmt.Errorf("%w\n\nPush to the production branch to deploy instead", err)
+	case errors.Is(err, gitconnect.ErrProductionBranchUnresolved):
+		return fmt.Errorf("%w\n\nCheck the branch with %s, and change it with %s",
+			err, cliruntime.CommandPath(deps, "git status"), cliruntime.CommandPath(deps, "git production-branch <branch>"))
+	case errors.Is(err, gitconnect.ErrRepositoryAccessLost):
+		return fmt.Errorf("%w\n\nGive the Volcano GitHub App access to the repository on GitHub, then run this command again. "+
+			"If the repository moved, connect it again with %s", err, cliruntime.CommandPath(deps, "git connect"))
+	case errors.Is(err, gitconnect.ErrReconnectRequired):
+		return fmt.Errorf("%w\n\nThe project owner must reconnect GitHub to Volcano, then run this command again. %s",
+			err, cannotConnectGitHub)
+	case errors.Is(err, gitconnect.ErrDeployRunInProgress):
+		return fmt.Errorf("%w\n\nRun %s without --force to follow that run, or run this command again once it ends",
+			err, cliruntime.CommandPath(deps, "git deploy"))
+	case errors.Is(err, gitconnect.ErrDeployRunConnectionChanged):
+		return fmt.Errorf("%w\n\nNothing was queued. Run %s to see where it stands, then run this command again",
+			err, cliruntime.CommandPath(deps, "git status"))
+	case errors.Is(err, gitconnect.ErrGitHubRateLimited):
+		return fmt.Errorf("%w\n\nNothing was queued. Starting a run spends the project owner's hourly budget of GitHub "+
+			"reads, which it shares with checks of the owner's push access. Run this command again once it allows", err)
+	case errors.Is(err, gitconnect.ErrDeployRunBusy):
+		return fmt.Errorf("%w\n\nNothing was queued. Run this command again shortly", err)
 	case errors.Is(err, gitconnect.ErrNotConnected):
 		// No hedging about the project: the ambiguous 404 behind this is
 		// resolved before it gets here.
