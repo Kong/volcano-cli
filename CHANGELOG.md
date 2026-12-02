@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.85.0](https://github.com/Kong/volcano-cli/compare/v0.84.1...v0.85.0) (2026-12-02)
+
+
+### Features
+
+* **git:** deploy the production branch head on demand (VOL-1304) ([#508](https://github.com/Kong/volcano-cli/issues/508)) ([d633f11](https://github.com/Kong/volcano-cli/commit/d633f11d06591fd86349cfd7d3380b9224797158))
+
 ## [0.84.1](https://github.com/Kong/volcano-cli/compare/v0.84.0...v0.84.1) (2026-11-20)
 
 
