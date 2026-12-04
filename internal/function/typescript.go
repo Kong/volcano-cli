@@ -17,8 +17,9 @@ import (
 // runtimes API does not list TypeScript extensions: CLIs released before it
 // compiled TypeScript package every listed extension as index.js.
 
-// typeScriptLanguage is the runtime language whose build compiles TypeScript.
-const typeScriptLanguage = "nodejs"
+// nodeJSLanguage is Node.js's runtime language, whose build compiles
+// TypeScript.
+const nodeJSLanguage = "nodejs"
 
 // typeScriptExtensions are the files the build compiles, in the order a
 // directory prefers them: by name, with .tsx last. The build compiled .ts,
@@ -29,10 +30,6 @@ var typeScriptExtensions = []string{".cts", ".mts", ".ts", jsxExtension}
 // jsxExtension is the TypeScript the build compiles JSX in. It ranks after the
 // other TypeScript extensions.
 const jsxExtension = ".tsx"
-
-// javaScriptModuleExtensions are the files the build runs instead of compiling
-// TypeScript with the same name, such as index.mjs beside index.ts.
-var javaScriptModuleExtensions = []string{".js", ".mjs", ".cjs"}
 
 // isTypeScriptSource reports whether name is a TypeScript file the build
 // compiles, JSX in .tsx included. A declaration file such as types.d.ts holds
@@ -45,39 +42,31 @@ func isTypeScriptSource(name string) bool {
 // typeScriptRuntimeForFile returns the runtime a single-file TypeScript
 // function, such as checkout.ts, deploys on.
 func (c RuntimeCatalog) typeScriptRuntimeForFile(name string) (apiclient.FunctionRuntimeOption, bool) {
-	if c.typeScript == nil || !isTypeScriptSource(name) {
+	if c.nodeJS == nil || !isTypeScriptSource(name) {
 		return apiclient.FunctionRuntimeOption{}, false
 	}
-	return *c.typeScript, true
+	return *c.nodeJS, true
 }
 
 // typeScriptDirectoryEntry returns a directory function's TypeScript entry:
 // the runtime entrypoint's name with a TypeScript extension, such as index.ts.
-// When JavaScript with the same name sits beside it, such as index.mjs, the
-// build runs that instead, so that is the entry. index.ts beats index.tsx, as
-// in the build. The directory uploads whole, so the build, not the scan,
-// refuses two indexes of one rank, such as index.ts and index.mts, and the scan
-// never blocks deploying another function. viaJSX reports that index.tsx is
-// the entry, which ranks the directory after other TypeScript. With
-// JavaScript as its entry, the directory ranks as one with a .ts index, ahead
-// of a TypeScript file, as on the server, where its JavaScript entry ranks
-// first.
+// It is the entry only when no JavaScript with the same name, such as
+// index.mjs, sits beside it, since the build runs that instead; the scan
+// finds JavaScript first. index.ts beats index.tsx, as in the build. The
+// directory uploads whole, so the build, not the scan, refuses two indexes of
+// one rank, such as index.ts and index.mts, and the scan never blocks
+// deploying another function. viaJSX reports that index.tsx is the entry,
+// which ranks the directory after other TypeScript.
 func (c RuntimeCatalog) typeScriptDirectoryEntry(dirPath string) (runtime apiclient.FunctionRuntimeOption, entry string, viaJSX, ok bool) {
-	if c.typeScript == nil {
+	if c.nodeJS == nil {
 		return apiclient.FunctionRuntimeOption{}, "", false, false
 	}
-	entrypoint := c.typeScript.Deployment.Entrypoint
+	entrypoint := c.nodeJS.Deployment.Entrypoint
 	stem := strings.TrimSuffix(entrypoint, filepath.Ext(entrypoint))
 	for _, ext := range typeScriptExtensions {
-		if !isRegularFile(filepath.Join(dirPath, stem+ext)) {
-			continue
+		if entry := filepath.Join(dirPath, stem+ext); isRegularFile(entry) {
+			return *c.nodeJS, entry, ext == jsxExtension, true
 		}
-		for _, jsExt := range javaScriptModuleExtensions {
-			if js := filepath.Join(dirPath, stem+jsExt); isRegularFile(js) {
-				return *c.typeScript, js, false, true
-			}
-		}
-		return *c.typeScript, filepath.Join(dirPath, stem+ext), ext == jsxExtension, true
 	}
 	return apiclient.FunctionRuntimeOption{}, "", false, false
 }
@@ -94,13 +83,13 @@ func singleFileEntrypoint(info SourceInfo) string {
 }
 
 // resolveTypeScriptSources settles which source deploys when a TypeScript
-// source shares its function name with another. A source that deployed before
-// Volcano compiled TypeScript, such as hello.js, always wins, so TypeScript
-// never changes what an existing function deploys. .ts, .mts or .cts then
-// beats .tsx, and a directory beats a single file, as typeScriptRank orders
-// them on the server too. Two TypeScript files of one rank with one name, such
-// as hello.ts and hello.mts, are an error, as they are on the server: neither
-// is the obvious handler.
+// source, or a directory with index.mjs or index.cjs, shares its function name
+// with another. A source that deployed before Volcano compiled TypeScript, such
+// as hello.js, always wins, so neither changes what an existing function
+// deploys. .ts, .mts or .cts then beats .tsx, and a directory beats a single
+// file, as typeScriptRank orders them on the server too. Two TypeScript files
+// of one rank with one name, such as hello.ts and hello.mts, are an error, as
+// they are on the server: neither is the obvious handler.
 func resolveTypeScriptSources(sources []SourceInfo) ([]SourceInfo, error) {
 	best := map[string]int{}
 	for _, source := range sources {
@@ -109,7 +98,7 @@ func resolveTypeScriptSources(sources []SourceInfo) ([]SourceInfo, error) {
 		}
 	}
 	sources = slices.DeleteFunc(sources, func(source SourceInfo) bool {
-		return source.viaTypeScript && typeScriptRank(source) > best[source.Name]
+		return typeScriptRank(source) > best[source.Name]
 	})
 
 	files := map[string]string{}
@@ -129,9 +118,14 @@ func resolveTypeScriptSources(sources []SourceInfo) ([]SourceInfo, error) {
 // typeScriptRank orders the sources that can share a function name, lowest
 // first: one the CLI found before it read TypeScript; a directory with a .ts,
 // .mts or .cts index; a .ts, .mts or .cts file; a directory with an index.tsx;
-// then a .tsx file. A directory whose entry is JavaScript beside a TypeScript
-// index, such as index.mjs beside index.tsx, ranks as one with a .ts index.
+// then a .tsx file. A directory whose entry is index.mjs or index.cjs, with or
+// without a TypeScript index beside it, ranks as one with a .ts index: ahead
+// of a TypeScript file, as Git deploy ranks a directory with index.mjs, and
+// behind hello.js, which deployed before the CLI found the directory.
 func typeScriptRank(source SourceInfo) int {
+	if source.viaModuleIndex {
+		return 1
+	}
 	if !source.viaTypeScript {
 		return 0
 	}

@@ -160,6 +160,33 @@ func TestPackageSourceUploadsJSXHandlersAsTSX(t *testing.T) {
 	}
 }
 
+// A directory whose entry is index.mjs or index.cjs uploads it under its own
+// name, where Node.js loads the handler's module from, on the default Node.js
+// runtime.
+func TestPackageSourceUploadsModuleIndexesUnderTheirOwnNames(t *testing.T) {
+	for _, entry := range []string{"index.mjs", "index.cjs"} {
+		t.Run(entry, func(t *testing.T) {
+			dir := t.TempDir()
+			functionDir := filepath.Join(dir, "volcano", "functions", "hello")
+			require.NoError(t, os.MkdirAll(functionDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(functionDir, entry), []byte("export const handler = async () => ({ statusCode: 200 });"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(functionDir, "package.json"), []byte(`{}`), 0o644))
+
+			sources, err := ScanSources(dir, testRuntimeCatalog(t))
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+			assert.Equal(t, "hello", sources[0].Name)
+
+			pkg, err := PackageSource(sources[0], dir)
+			require.NoError(t, err)
+
+			assert.Equal(t, "nodejs24.x", pkg.Runtime)
+			assert.Equal(t, "handler", pkg.Handler)
+			assert.ElementsMatch(t, []string{entry, "package.json"}, packageArchiveNames(t, pkg.ArchiveData))
+		})
+	}
+}
+
 func TestPackageSourceIncludesDirectoryFunctionNamedLikeIgnoredSegment(t *testing.T) {
 	dir := t.TempDir()
 	functionDir := filepath.Join(dir, "volcano", "functions", "build")
