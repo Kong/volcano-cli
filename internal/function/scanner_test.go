@@ -188,11 +188,19 @@ func TestScanSourcesNeedsANodeRuntimeForModuleIndexes(t *testing.T) {
 
 // A directory with no entry at its top is named, so a deploy can say why it
 // skipped it. One with an entry is not, even when another source of its name
-// deploys instead, and neither are shared code, hidden directories or files.
+// deploys instead, and neither are shared code, hidden directories, files, or
+// directories packaging never reads: node_modules from a package.json in
+// volcano/functions, build output, and paths .gitignore lists.
 func TestDirectoriesWithoutEntry(t *testing.T) {
 	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("volcano/functions/generated/\n"), 0o644))
 	functionsDir := filepath.Join(dir, "volcano", "functions")
 	for _, file := range []string{
+		"package.json",
+		"node_modules/pkg/index.js",
+		"dist/bundle.js",
+		"venv/lib/site.py",
+		"generated/types.js",
 		"esm/index.mjs",
 		"cjs/index.cjs",
 		"node/index.js",

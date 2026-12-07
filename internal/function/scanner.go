@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Kong/volcano-cli/internal/apiclient"
+	"github.com/Kong/volcano-cli/internal/ignore"
 )
 
 // RuntimeCatalog indexes API-provided default runtime metadata for local source detection.
@@ -283,20 +284,30 @@ func (c RuntimeCatalog) moduleIndexEntry(dirPath string) (apiclient.FunctionRunt
 // ScanSources skips because none of the files at their top is an entry, such
 // as one with only src/index.ts or handler.js, so a deploy can say why they
 // did not deploy. Shared code (_-prefixed) and hidden directories are not
-// functions, so they are not named. The result is sorted.
+// functions, so they are not named. Nor are directories that packaging never
+// reads, such as node_modules from a package.json in volcano/functions, dist
+// or a path .gitignore lists. The result is sorted.
 func DirectoriesWithoutEntry(baseDir string, catalog RuntimeCatalog) []string {
+	functionsDir := filepath.Join(baseDir, "volcano", "functions")
 	// ScanSources has already failed on an unreadable directory.
-	entries, err := os.ReadDir(filepath.Join(baseDir, "volcano", "functions"))
+	entries, err := os.ReadDir(functionsDir)
 	if err != nil {
 		return nil
 	}
+	// Packaging fails on a .gitignore it cannot read and says why. Without
+	// one, the matcher is nil and ignores nothing.
+	matcher, _ := ignore.NewProjectMatcher(baseDir, cloudIgnorePatterns()...)
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.IsDir() || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		if _, ok := detectDirectoryRuntime(filepath.Join(baseDir, "volcano", "functions", name), catalog); !ok {
+		dir := filepath.Join(functionsDir, name)
+		if projectPath, err := matcher.ProjectRelPath(dir); err == nil && matcher.ShouldIgnoreWith(name, projectPath, true) {
+			continue
+		}
+		if _, ok := detectDirectoryRuntime(dir, catalog); !ok {
 			names = append(names, name)
 		}
 	}
