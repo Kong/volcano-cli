@@ -4,19 +4,22 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Kong/volcano-cli/internal/apiclient"
+	"github.com/Kong/volcano-cli/internal/ignore"
 )
 
 // RuntimeCatalog indexes API-provided default runtime metadata for local source detection.
 type RuntimeCatalog struct {
 	byExtension  map[string]apiclient.FunctionRuntimeOption
 	byEntrypoint map[string]apiclient.FunctionRuntimeOption
-	// typeScript is the runtime a TypeScript handler deploys on, nil when the
-	// catalog has no default Node.js runtime.
-	typeScript *apiclient.FunctionRuntimeOption
+	// nodeJS is the default Node.js runtime, the one a TypeScript handler and
+	// a directory with index.mjs or index.cjs deploy on, nil when the catalog
+	// has none.
+	nodeJS *apiclient.FunctionRuntimeOption
 }
 
 // RuntimeCatalogFromOptions converts the API runtime catalog to scanner/package metadata.
@@ -34,8 +37,8 @@ func RuntimeCatalogFromOptions(options []apiclient.FunctionRuntimeOption) Runtim
 			catalog.byExtension[extension] = option
 		}
 		catalog.byEntrypoint[option.Deployment.Entrypoint] = option
-		if option.Language == typeScriptLanguage {
-			catalog.typeScript = &option
+		if option.Language == nodeJSLanguage {
+			catalog.nodeJS = &option
 		}
 	}
 
@@ -64,6 +67,10 @@ type SourceInfo struct {
 	// viaJSX marks a source whose entry is a .tsx file, such as hello.tsx or a
 	// directory's index.tsx, which ranks after other TypeScript.
 	viaJSX bool
+	// viaModuleIndex marks a directory whose entry is index.mjs or index.cjs,
+	// which the CLI used to skip unless a TypeScript index sat beside it. It
+	// ranks as a directory with a .ts index.
+	viaModuleIndex bool
 }
 
 // ScanSources scans volcano/functions for top-level function files and directories.
@@ -207,13 +214,17 @@ func normalizeTarget(target string) string {
 }
 
 // detectDirectoryRuntime chooses a directory function's entry: a runtime
-// entrypoint such as index.js, main.py or main.rb, else a TypeScript index.
-// TypeScript ranks last so it never changes the runtime of a directory that
-// already deploys, such as main.py beside index.ts. The source it returns has
-// no name.
+// entrypoint such as index.js, main.py or main.rb, else index.mjs or
+// index.cjs, else a TypeScript index. Each kind ranks after the ones before
+// it, so none changes the file or runtime of a directory that already deploys,
+// such as main.py beside index.mjs or index.ts. The source it returns has no
+// name.
 func detectDirectoryRuntime(dirPath string, catalog RuntimeCatalog) (SourceInfo, bool) {
 	if runtime, entryFile, ok := detectEntrypoint(dirPath, catalog); ok {
 		return SourceInfo{Path: entryFile, Runtime: runtime, IsDir: true}, true
+	}
+	if runtime, entryFile, ok := catalog.moduleIndexEntry(dirPath); ok {
+		return SourceInfo{Path: entryFile, Runtime: runtime, IsDir: true, viaModuleIndex: true}, true
 	}
 	runtime, entryFile, viaJSX, ok := catalog.typeScriptDirectoryEntry(dirPath)
 	if !ok {
@@ -242,6 +253,91 @@ func detectEntrypoint(dirPath string, catalog RuntimeCatalog) (apiclient.Functio
 		}
 	}
 	return apiclient.FunctionRuntimeOption{}, "", false
+}
+
+// moduleIndexExtensions are the extensions, after .js, that Node.js loads a
+// directory function's index module from, in the order it tries them. The
+// build's handler wrapper picks the same file (volcano-hosting
+// infrastructure/codebuild/function-compile.sh).
+var moduleIndexExtensions = []string{".mjs", ".cjs"}
+
+// moduleIndexEntry returns a directory function's index.mjs, else its
+// index.cjs: the files Node.js runs the entrypoint's module from when there is
+// no index.js. The directory uploads whole and the handler names the module,
+// so either deploys as it is; the upload API documents both. Git deploy finds
+// index.mjs too (volcano-hosting internal/gitsource).
+func (c RuntimeCatalog) moduleIndexEntry(dirPath string) (apiclient.FunctionRuntimeOption, string, bool) {
+	if c.nodeJS == nil {
+		return apiclient.FunctionRuntimeOption{}, "", false
+	}
+	entrypoint := c.nodeJS.Deployment.Entrypoint
+	stem := strings.TrimSuffix(entrypoint, filepath.Ext(entrypoint))
+	for _, ext := range moduleIndexExtensions {
+		if entry := filepath.Join(dirPath, stem+ext); isRegularFile(entry) {
+			return *c.nodeJS, entry, true
+		}
+	}
+	return apiclient.FunctionRuntimeOption{}, "", false
+}
+
+// DirectoriesWithoutEntry names the directories under volcano/functions that
+// ScanSources skips because none of the files at their top is an entry, such
+// as one with only src/index.ts or handler.js, so a deploy can say why they
+// did not deploy. Shared code (_-prefixed) and hidden directories are not
+// functions, so they are not named. Nor are directories that packaging never
+// reads, such as node_modules from a package.json in volcano/functions, dist
+// or a path .gitignore lists. The result is sorted.
+func DirectoriesWithoutEntry(baseDir string, catalog RuntimeCatalog) []string {
+	functionsDir := filepath.Join(baseDir, "volcano", "functions")
+	// ScanSources has already failed on an unreadable directory.
+	entries, err := os.ReadDir(functionsDir)
+	if err != nil {
+		return nil
+	}
+	// Packaging fails on a .gitignore it cannot read and says why. Without
+	// one, the matcher is nil and ignores nothing.
+	matcher, _ := ignore.NewProjectMatcher(baseDir, cloudIgnorePatterns()...)
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		dir := filepath.Join(functionsDir, name)
+		if projectPath, err := matcher.ProjectRelPath(dir); err == nil && matcher.ShouldIgnoreWith(name, projectPath, true) {
+			continue
+		}
+		if _, ok := detectDirectoryRuntime(dir, catalog); !ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// DirectoryEntryNames lists the files a directory function's entry can be,
+// for a message that has to say what to add: the Node.js indexes first, its
+// JavaScript then its TypeScript, then the other runtimes' entrypoints by
+// name, such as main.py.
+func (c RuntimeCatalog) DirectoryEntryNames() []string {
+	var names, others []string
+	if c.nodeJS != nil {
+		entrypoint := c.nodeJS.Deployment.Entrypoint
+		stem := strings.TrimSuffix(entrypoint, filepath.Ext(entrypoint))
+		names = append(names, entrypoint)
+		for _, ext := range moduleIndexExtensions {
+			names = append(names, stem+ext)
+		}
+		for _, ext := range typeScriptExtensions {
+			names = append(names, stem+ext)
+		}
+	}
+	for entrypoint := range c.byEntrypoint {
+		if !slices.Contains(names, entrypoint) {
+			others = append(others, entrypoint)
+		}
+	}
+	sort.Strings(others)
+	return append(names, others...)
 }
 
 // SharedLibrary represents a shared function library file or directory.

@@ -144,6 +144,12 @@ func deploy(ctx context.Context, opts deployOptions) ([]apiclient.Function, erro
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan functions: %w", err)
 	}
+	if skipped := clifunction.DirectoriesWithoutEntry(baseDir, runtimeCatalog); len(skipped) > 0 {
+		entries := joinOr(runtimeCatalog.DirectoryEntryNames())
+		for _, name := range skipped {
+			output.Warning(opts.errOut, "volcano/functions/%s has no %s at its top, so it is not deployed", name, entries)
+		}
+	}
 	if len(allSources) == 0 {
 		if !opts.all {
 			return nil, fmt.Errorf("function %q not found in volcano/functions/", opts.file)
@@ -433,4 +439,12 @@ func deployRuntimeValue(value *string) string {
 		return runtime
 	}
 	return "-"
+}
+
+// joinOr lists names as a sentence does, such as "a, b or c".
+func joinOr(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
 }

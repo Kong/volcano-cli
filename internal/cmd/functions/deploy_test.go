@@ -241,6 +241,54 @@ func TestFunctionsDeployAllChunksLargeBatches(t *testing.T) {
 	assert.Contains(t, out, "105/105 functions deployment started across 2 batch(es)")
 }
 
+// A directory whose entry is index.mjs or index.cjs deploys with the entry
+// under its own name, and one with no entry at its top is named on stderr
+// instead of skipped without a word.
+func TestFunctionsDeployAllDeploysModuleIndexesAndNamesDirectoriesWithoutEntry(t *testing.T) {
+	setFunctionCommandTestHome(t)
+	saveFunctionCommandTestConfig(t)
+	projectDir := t.TempDir()
+	t.Chdir(projectDir)
+	require.NoError(t, writeProjectFile(filepath.Join("volcano", "functions", "echo", "index.mjs"), `export async function GET() { return new Response("ok"); }`))
+	require.NoError(t, writeProjectFile(filepath.Join("volcano", "functions", "legacy", "index.cjs"), `exports.handler = async () => ({ statusCode: 200 });`))
+	require.NoError(t, writeProjectFile(filepath.Join("volcano", "functions", "reports", "src", "index.ts"), `export const handler = async () => ({ statusCode: 200 });`))
+
+	archives := map[string][]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case writeFunctionRuntimesCommandResponse(w, r):
+			return
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/"+functionProjectID+"/functions/batch":
+			require.NoError(t, r.ParseMultipartForm(4*1024*1024))
+			var manifest []struct {
+				Name    string `json:"name"`
+				Runtime string `json:"runtime"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r.FormValue("functions")), &manifest))
+			data := make([]any, 0, len(manifest))
+			for i, item := range manifest {
+				assert.Equal(t, "nodejs24.x", item.Runtime, item.Name)
+				files := r.MultipartForm.File[fmt.Sprintf("code_%d", i)]
+				require.Len(t, files, 1)
+				archives[item.Name] = multipartArchiveNames(t, files[0])
+				data = append(data, functionCommandPayload(fmt.Sprintf("88888888-8888-4888-8888-%012d", i), item.Name))
+			}
+			writeFunctionCommandJSON(t, w, http.StatusAccepted, map[string]any{"batch_id": "77777777-7777-4777-8777-000000000001", "data": data})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	stdout, stderr, err := executeFunctionsCommandSplit(t, New(cliruntime.Deps{HTTPClient: server.Client(), APIBaseURL: server.URL}), "deploy", "--all")
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"echo": {"index.mjs"}, "legacy": {"index.cjs"}}, archives)
+	assert.Contains(t, stdout, "Found 2 function(s)")
+	assert.Contains(t, stderr, "Warning: volcano/functions/reports has no index.js, index.mjs, index.cjs, index.cts, index.mts, index.ts, index.tsx, main.py or main.rb at its top, so it is not deployed")
+	assert.NotContains(t, stderr, "volcano/functions/echo")
+	assert.NotContains(t, stderr, "volcano/functions/legacy")
+}
+
 func TestLocalFunctionsDeployAllUsesSingleFunctionUploads(t *testing.T) {
 	setFunctionCommandTestHome(t)
 	saveFunctionCommandTestConfig(t)
