@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.85.1](https://github.com/Kong/volcano-cli/compare/v0.85.0...v0.85.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **functions:** deploy directory functions whose entry is index.mjs or index.cjs (VOL-1305) ([#510](https://github.com/Kong/volcano-cli/issues/510)) ([6fbce25](https://github.com/Kong/volcano-cli/commit/6fbce252764e6a93f636da66c58183962d55c6c2))
+
 ## [0.85.0](https://github.com/Kong/volcano-cli/compare/v0.84.1...v0.85.0) (2026-12-02)
 
 
