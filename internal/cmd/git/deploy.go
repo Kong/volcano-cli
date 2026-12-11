@@ -97,7 +97,7 @@ func runDeploy(ctx context.Context, opts deployOptions) error {
 	}
 	// A run can already have ended when the start returns it, such as an
 	// earlier run of the same commit; its outcome counts even with --no-wait.
-	return writeRun(opts, run, deployRunOutcome(opts.deps, progress, run, opts.wait || gitconnect.DeployRunDone(run)))
+	return writeRun(opts, run, deployRunOutcome(ctx, opts.deps, progress, run, opts.wait || gitconnect.DeployRunDone(run)))
 }
 
 // writeRun emits the run as JSON when asked, then returns err, so a script
@@ -113,7 +113,7 @@ func writeRun(opts deployOptions, run *apiclient.GitDeploymentRun, err error) er
 
 // deployRunOutcome prints how the run ended and returns an error unless it
 // succeeded, or was not waited for.
-func deployRunOutcome(deps cliruntime.Deps, w io.Writer, run *apiclient.GitDeploymentRun, waited bool) error {
+func deployRunOutcome(ctx context.Context, deps cliruntime.Deps, w io.Writer, run *apiclient.GitDeploymentRun, waited bool) error {
 	if !waited {
 		on := theme.On(w)
 		fmt.Fprintf(w, "%s%s\n", theme.Dim("See what it deploys with: ", on),
@@ -136,7 +136,14 @@ func deployRunOutcome(deps cliruntime.Deps, w io.Writer, run *apiclient.GitDeplo
 	default:
 		// failed, and any status this CLI does not know, which the contract
 		// says to treat as a failure.
-		return fmt.Errorf("deployment run %s %s (%s): %s", run.Id, theme.StripControl(string(run.Status)), code, message)
+		err := fmt.Errorf("deployment run %s %s (%s): %s", run.Id, theme.StripControl(string(run.Status)), code, message)
+		if code != migrationFailedCode || w == io.Discard {
+			return err
+		}
+		if hint := reportMigrationFailures(ctx, deps, w, run); hint != "" {
+			return fmt.Errorf("%w\n%s", err, hint)
+		}
+		return err
 	}
 }
 

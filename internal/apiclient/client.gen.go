@@ -13597,11 +13597,14 @@ type ProjectSourceExport struct {
 
 // ProjectSourceExportOmission defines model for ProjectSourceExportOmission.
 type ProjectSourceExportOmission struct {
-	// Kind What was left out: migrations Volcano stores no copy of, variable values, a credential-shaped file, installed dependencies, or an archive entry a repository cannot carry.
+	// Kind What was left out: a database schema the export could not write, or part of one (`migrations`), variable values, a credential-shaped file, installed dependencies, or an archive entry a repository cannot carry.
 	Kind string `json:"kind"`
 	Path string `json:"path"`
 
-	// Resource The resource it came from, empty when project-wide.
+	// Reason Why it was left out, when the kind alone does not say. Set for a database's `migrations`.
+	Reason *string `json:"reason,omitempty"`
+
+	// Resource The resource it came from, empty when project-wide. For `migrations`, the database.
 	Resource string `json:"resource"`
 }
 

@@ -2,6 +2,7 @@ package git
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -395,4 +396,121 @@ func TestDeployStripsControlCharactersFromTheRun(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "\x1b")
 	assert.NotContains(t, out, "\x1b")
+}
+
+const (
+	appMigrationRunID    = "2f6a1d3e-8b4c-4e7f-9a0d-5c3b2e1f4a60"
+	eventsMigrationRunID = "7c2e9b4a-1d3f-4a6e-8b5c-0f9d2e3a1b47"
+)
+
+func gitMigrationRun(id, database, status string, extra map[string]any) map[string]any {
+	run := map[string]any{
+		"id":         id,
+		"database":   map[string]any{"type": "database", "id": "0b9c3f5e-2a41-4d7e-9f0a-6c8e1d2b3a45", "name": database},
+		"status":     status,
+		"phase":      "rehearse",
+		"source":     "git",
+		"warnings":   []any{},
+		"created_at": "2026-12-01T00:00:00Z",
+		"updated_at": "2026-12-01T00:00:00Z",
+	}
+	maps.Copy(run, extra)
+	return run
+}
+
+func migrationFailedRun() map[string]any {
+	return map[string]any{
+		"status":           "failed",
+		"apply_migrations": true,
+		"error":            map[string]any{"code": "migration_failed", "message": "database app: 002_orders.sql failed at line 3 (SQLSTATE 42P01)"},
+		"migration_runs": []any{
+			map[string]any{"id": appMigrationRunID, "database": map[string]any{"type": "database", "id": "0b9c3f5e-2a41-4d7e-9f0a-6c8e1d2b3a45", "name": "app"}},
+			map[string]any{"id": eventsMigrationRunID, "database": map[string]any{"type": "database", "id": "1c8d4e6f-3b52-4f8e-8a1b-7d9e2f3c4b56", "name": "events"}},
+		},
+	}
+}
+
+// A run that failed on a migration shows the file that failed and the
+// database's error, and says to fix the file and push.
+func TestDeployShowsTheMigrationFileThatFailed(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runSteps = []map[string]any{{"status": "running"}, migrationFailedRun()}
+	gitAPI.migrationRuns = map[string]map[string]any{
+		appMigrationRunID: gitMigrationRun(appMigrationRunID, "app", "failed", map[string]any{
+			"error": map[string]any{"code": "migration_failed", "message": "002_orders.sql failed at line 3 (SQLSTATE 42P01)"},
+			"files": []any{
+				map[string]any{"name": "001_init.sql", "outcome": "already_applied"},
+				map[string]any{"name": "002_orders.sql", "outcome": "failed", "error": map[string]any{
+					"message": `relation "customers" does not exist`, "sqlstate": "42P01", "line": 3,
+				}},
+			},
+		}),
+		eventsMigrationRunID: gitMigrationRun(eventsMigrationRunID, "events", "succeeded", nil),
+	}
+
+	out, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "(migration_failed)")
+	assert.Contains(t, err.Error(), "Fix the file and push again")
+	assert.Contains(t, err.Error(), "volcano cloud databases migration runs get "+appMigrationRunID+" -d app")
+	assert.NotContains(t, err.Error(), "customers", "the database's message stays out of the error")
+	assert.Contains(t, out, "Database app: migration run "+appMigrationRunID+" failed in rehearse (migration_failed)")
+	assert.Contains(t, out, "002_orders.sql")
+	assert.Contains(t, out, `relation "customers" does not exist (SQLSTATE 42P01, line 3)`)
+	assert.NotContains(t, out, "Database events", "a migration run that succeeded is not shown")
+}
+
+func TestDeployExplainsAChangedAppliedFile(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	run := migrationFailedRun()
+	run["migration_runs"] = run["migration_runs"].([]any)[:1]
+	gitAPI.runSteps = []map[string]any{run}
+	gitAPI.migrationRuns = map[string]map[string]any{
+		appMigrationRunID: gitMigrationRun(appMigrationRunID, "app", "failed", map[string]any{
+			"phase": "plan",
+			"error": map[string]any{"code": "checksum_mismatch", "message": "001_init.sql changed after it was applied"},
+		}),
+	}
+
+	_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Put its recorded content back in the repository")
+}
+
+// A migration run that cannot be read still leaves the command to report the
+// deployment run, with the command that shows it.
+func TestDeployNamesAMigrationRunItCouldNotRead(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runSteps = []map[string]any{migrationFailedRun()}
+
+	out, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "(migration_failed)")
+	assert.Contains(t, err.Error(), "volcano cloud databases migration runs get "+eventsMigrationRunID+" -d events")
+	assert.Contains(t, out, "Could not read migration run "+appMigrationRunID)
+}
+
+// JSON output carries the run, and reads no migration run.
+func TestDeployJSONDoesNotReadMigrationRuns(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	gitAPI.runSteps = []map[string]any{migrationFailedRun()}
+
+	out, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy", "--json")
+
+	require.Error(t, err)
+	var run map[string]any
+	require.NoError(t, json.NewDecoder(strings.NewReader(out)).Decode(&run), out)
+	assert.Equal(t, "failed", run["status"])
+	assert.NotContains(t, out, "Could not read")
 }

@@ -90,6 +90,32 @@ func TestExportListsWhatItCouldNotCarry(t *testing.T) {
 	assert.Contains(t, out, "  ignored_secret frontends/web/.env (web)")
 }
 
+// A database whose schema the export could not write is listed with why.
+func TestExportSaysWhyADatabaseSchemaWasLeftOut(t *testing.T) {
+	setGitCommandTestHome(t)
+	api := newGitAPI(t)
+	api.connected = "octo/storefront"
+	api.exportResult = map[string]any{
+		"repo_full_name": "octo/storefront",
+		"branch":         "main",
+		"commit_sha":     "6f2b1c9a",
+		"file_count":     2,
+		"skipped":        []any{},
+		"omitted": []any{
+			map[string]any{
+				"kind": "migrations", "resource": "events", "path": "volcano/migrations/events/000_baseline.sql",
+				"reason": "the database is over its storage allowance",
+			},
+		},
+	}
+
+	out, err := executeGitCommand(t, api.serve(), nil, "", "export", "--yes")
+	require.NoError(t, err)
+
+	assert.Contains(t, out,
+		"  migrations volcano/migrations/events/000_baseline.sql (events): the database is over its storage allowance\n")
+}
+
 // --json prints only the platform's result, so a script can parse stdout.
 func TestExportPrintsJSON(t *testing.T) {
 	setGitCommandTestHome(t)
