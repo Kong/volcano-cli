@@ -28032,12 +28032,15 @@ components:
       properties:
         kind:
           type: string
-          description: 'What was left out: migrations Volcano stores no copy of, variable values, a credential-shaped file, installed dependencies, or an archive entry a repository cannot carry.'
+          description: 'What was left out: a database schema the export could not write, or part of one (`migrations`), variable values, a credential-shaped file, installed dependencies, or an archive entry a repository cannot carry.'
         resource:
           type: string
-          description: The resource it came from, empty when project-wide.
+          description: The resource it came from, empty when project-wide. For `migrations`, the database.
         path:
           type: string
+        reason:
+          type: string
+          description: Why it was left out, when the kind alone does not say. Set for a database's `migrations`.
       required:
         - kind
         - resource

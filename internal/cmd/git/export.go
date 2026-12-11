@@ -56,9 +56,16 @@ truth, code deploys only by pushing to it, and the project can never be
 disconnected from it or moved to another repository.
 
 Export takes each function and frontend from its latest successful deployment.
-Resources that never deployed successfully are skipped. Migrations, variable
-values and credential-shaped files such as .env are left out. The command lists
-both.
+Resources that never deployed successfully are skipped. Variable values and
+credential-shaped files such as .env are left out. The command lists both.
+
+Volcano keeps no copy of migration files. Where the platform supports it, each
+database's current schema is written instead, as volcano/migrations/000_baseline.sql,
+or volcano/migrations/<database>/000_baseline.sql when the project has several
+databases. Just before the push, the file is recorded as already applied on
+that database, so the first deployment does not run it there; on a new
+database it creates the schema. A database whose schema could not be written
+is listed with the reason. Older platforms leave volcano/migrations out.
 
 Pass --branch to name the production branch you expect: the command refuses if
 the project's is different. By default this command prompts for confirmation.

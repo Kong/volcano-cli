@@ -263,6 +263,9 @@ type gitAPI struct {
 	// limits that to the first reads, zero meaning all of them.
 	runReadStatus   int
 	runReadFailures int
+	// migrationRuns are the migration runs a deployment run lists, by id;
+	// one missing answers 404.
+	migrationRuns map[string]map[string]any
 
 	mu          sync.Mutex
 	connectBody map[string]any
@@ -356,6 +359,8 @@ func (a *gitAPI) handle(w http.ResponseWriter, r *http.Request) {
 		a.serveStartRun(w, r)
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/git-deployment-runs/"):
 		a.serveRun(w)
+	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/migration-runs/"):
+		a.serveMigrationRun(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/git-deploy-settings"):
 		a.serveDeploySettings(w)
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/git-deploy-settings"):
@@ -771,6 +776,16 @@ func (a *gitAPI) serveRun(w http.ResponseWriter) {
 		return
 	}
 	writeGitJSON(a.t, w, http.StatusOK, a.runAt(a.runReads))
+}
+
+func (a *gitAPI) serveMigrationRun(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+	run, ok := a.migrationRuns[id]
+	if !ok {
+		writeGitJSON(a.t, w, http.StatusNotFound, map[string]any{"error": "migration run not found"})
+		return
+	}
+	writeGitJSON(a.t, w, http.StatusOK, run)
 }
 
 // runAt is the run as the read numbered step reports it.

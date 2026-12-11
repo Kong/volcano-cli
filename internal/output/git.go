@@ -139,7 +139,10 @@ func GitSourceExported(w io.Writer, result *apiclient.ProjectSourceExport, statu
 			if omission.Resource != "" {
 				line += " (" + omission.Resource + ")"
 			}
-			fmt.Fprintf(w, "  %s\n", line)
+			if omission.Reason != nil && *omission.Reason != "" {
+				line += ": " + *omission.Reason
+			}
+			fmt.Fprintf(w, "  %s\n", theme.StripControl(line))
 		}
 	}
 	fmt.Fprintln(w)
