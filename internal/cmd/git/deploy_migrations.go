@@ -59,7 +59,8 @@ func printFailedMigrationRun(w io.Writer, run *apiclient.DatabaseMigrationRun) {
 		code, message = string(run.Error.Code), theme.StripControl(run.Error.Message)
 	}
 	fmt.Fprintf(w, "%s\n", theme.Fail(fmt.Sprintf("Database %s: migration run %s failed in %s (%s): %s",
-		theme.StripControl(run.Database.Name), run.Id, run.Phase, code, message), on))
+		theme.StripControl(run.Database.Name), run.Id, theme.StripControl(string(run.Phase)),
+		theme.StripControl(code), message), on))
 	if run.Files != nil {
 		output.MigrationRunFiles(w, *run.Files)
 	}
@@ -78,12 +79,18 @@ func migrationRunHint(deps cliruntime.Deps, started apiclient.GitDeploymentMigra
 		return "An applied file's content changed. Put its recorded content back in the repository, " +
 			"make the change in a new file, and push again"
 	case string(apiclient.HistoryMissing):
-		return fmt.Sprintf("Database %s lost its migration history. Record the files that were already applied with '%s', then push again",
+		// Only the files the database already reflects: a push that met a
+		// lost history usually carries new files, which must still run.
+		return fmt.Sprintf("Database %s lost its migration history. Record exactly the files that were already applied with '%s', then push again",
 			theme.StripControl(started.Database.Name),
-			cliruntime.CommandPath(deps, "cloud databases migration baseline -d "+cliruntime.ShellQuote(started.Database.Name)+" --all"))
-	default:
+			cliruntime.CommandPath(deps, "cloud databases migration baseline -d "+cliruntime.ShellQuote(started.Database.Name)+" -f <file>"))
+	case string(apiclient.MigrationFailed), string(apiclient.InvalidFile):
 		return fmt.Sprintf("Fix the file and push again: the next run applies only the files the database's history does not record. "+
 			"See the whole run with '%s'", migrationRunsGet(deps, started))
+	default:
+		// No file is at fault, such as a lock or an unreachable database:
+		// the run says why.
+		return fmt.Sprintf("See the whole run with '%s'", migrationRunsGet(deps, started))
 	}
 }
 

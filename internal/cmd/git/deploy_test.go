@@ -514,3 +514,48 @@ func TestDeployJSONDoesNotReadMigrationRuns(t *testing.T) {
 	assert.Equal(t, "failed", run["status"])
 	assert.NotContains(t, out, "Could not read")
 }
+
+// A lost history is recovered by recording only the files already applied,
+// never every local file: the push's new files must still run.
+func TestDeployExplainsALostHistory(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	run := migrationFailedRun()
+	run["migration_runs"] = run["migration_runs"].([]any)[:1]
+	gitAPI.runSteps = []map[string]any{run}
+	gitAPI.migrationRuns = map[string]map[string]any{
+		appMigrationRunID: gitMigrationRun(appMigrationRunID, "app", "failed", map[string]any{
+			"phase": "plan",
+			"error": map[string]any{"code": "history_missing", "message": "the migration history of this database was lost"},
+		}),
+	}
+
+	_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "volcano cloud databases migration baseline -d app -f <file>")
+	assert.NotContains(t, err.Error(), "--all")
+}
+
+// A run no file failed points at the run, not at a file to fix.
+func TestDeployDoesNotBlameAFileForARunNoFileFailed(t *testing.T) {
+	setGitCommandTestHome(t)
+	gitAPI := newGitAPI(t)
+	gitAPI.connected = "octo/storefront"
+	run := migrationFailedRun()
+	run["migration_runs"] = run["migration_runs"].([]any)[:1]
+	gitAPI.runSteps = []map[string]any{run}
+	gitAPI.migrationRuns = map[string]map[string]any{
+		appMigrationRunID: gitMigrationRun(appMigrationRunID, "app", "failed", map[string]any{
+			"phase": "backup",
+			"error": map[string]any{"code": "backup_failed", "message": "the backup did not finish"},
+		}),
+	}
+
+	_, err := executeGitCommand(t, gitAPI.serve(), nil, "", "deploy")
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "Fix the file")
+	assert.Contains(t, err.Error(), "See the whole run with 'volcano cloud databases migration runs get "+appMigrationRunID+" -d app'")
+}
